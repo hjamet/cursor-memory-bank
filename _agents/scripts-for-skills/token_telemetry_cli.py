@@ -108,7 +108,18 @@ def normalize_model(model_raw: str) -> str:
     m = model_raw.lower()
     if "flash" in m:
         return "flash"
-    if "inherit" in m or "argon" in m or "sonnet" in m or "opus" in m or "gpt" in m or "pro" in m or "auto" in m:
+    if (
+        "inherit" in m
+        or "argon" in m
+        or "carbon" in m
+        or "neon" in m
+        or "hydrogen" in m
+        or "sonnet" in m
+        or "opus" in m
+        or "gpt" in m
+        or "pro" in m
+        or "auto" in m
+    ):
         return "inherit"
     return "unknown"
 
@@ -124,6 +135,8 @@ def normalize_category(type_name_raw: str, default: str = "unknown") -> str:
         return "auditeur-alignement"
     if "superviseur-projet" in t or "superviseur_projet" in t:
         return "superviseur-projet"
+    if "swarm" in t:
+        return "swarm-worker"
     if "image" in t:
         return "image-generator"
     if "self" in t:
@@ -133,12 +146,16 @@ def normalize_category(type_name_raw: str, default: str = "unknown") -> str:
     return default
 
 
-def parse_subagent_registry(brain_dir: Path) -> Dict[str, SubagentInfo]:
+def parse_subagent_registry(
+    brain_dir: Path, since_dt: Optional[datetime] = None
+) -> Dict[str, SubagentInfo]:
     """
     Scanne les transcripts de brain pour répertorier les sous-agents
     invoqués via invoke_subagent et cartographier leurs métadonnées.
+    Pré-filtre sur mtime + présence textuelle de 'invoke_subagent' / 'swarm' pour rester < 2 s.
     """
     registry: Dict[str, SubagentInfo] = {}
+    parent_cutoff = (since_dt - timedelta(days=7)) if since_dt is not None else None
 
     for conv_dir in brain_dir.iterdir():
         if not conv_dir.is_dir():
@@ -150,13 +167,29 @@ def parse_subagent_registry(brain_dir: Path) -> Dict[str, SubagentInfo]:
             if not tfile.exists():
                 continue
 
+        if parent_cutoff is not None:
+            try:
+                mtime = datetime.fromtimestamp(tfile.stat().st_mtime, tz=timezone.utc)
+                if mtime < parent_cutoff:
+                    continue
+            except OSError:
+                continue
+
         try:
-            with open(tfile, "r", encoding="utf-8", errors="ignore") as f:
-                lines = [json.loads(l) for l in f if l.strip()]
+            raw_text = tfile.read_text(encoding="utf-8", errors="ignore")
+            if '"invoke_subagent"' not in raw_text:
+                continue
+            raw_lines = [l for l in raw_text.splitlines() if l.strip()]
         except Exception:
             continue
 
-        for i, line in enumerate(lines):
+        for i, raw_line in enumerate(raw_lines):
+            if '"invoke_subagent"' not in raw_line:
+                continue
+            try:
+                line = json.loads(raw_line)
+            except Exception:
+                continue
             tool_calls = line.get("tool_calls", [])
             line_sub_specs: List[Tuple[str, str, str]] = []
             for tc in tool_calls:
@@ -198,11 +231,11 @@ def parse_subagent_registry(brain_dir: Path) -> Dict[str, SubagentInfo]:
 
             # Recherche séquentielle des conversationId dans les résultats suivants
             found_ids: List[str] = []
-            max_scan = min(i + 1 + max(len(tool_calls), len(line_sub_specs)) + 12, len(lines))
+            max_scan = min(i + 1 + max(len(tool_calls), len(line_sub_specs)) + 12, len(raw_lines))
             for j in range(i + 1, max_scan):
-                res = lines[j]
-                content = str(res.get("content", ""))
-                for m in re.finditer(r'"conversationId":\s*"([a-f0-9\-]+)"', content):
+                if "conversationId" not in raw_lines[j]:
+                    continue
+                for m in re.finditer(r'\\?"conversationId\\?":\s*\\?"([a-f0-9\-]+)\\?"', raw_lines[j]):
                     cid = m.group(1)
                     if cid not in found_ids:
                         found_ids.append(cid)
@@ -226,40 +259,57 @@ def detect_fallback_category(conv_dir: Path, lines: List[Dict[str, Any]]) -> Tup
     Déduit par heuristique la catégorie, le modèle et le rôle d'une conversation
     lorsque l'invocation parente est antérieure à la fenêtre de scan.
     """
-    # 1. Vérification des artefacts résiduels dans scratch/
+    # Déduire le modèle réel à partir du premier PLANNER_RESPONSE si présent
+    inferred_model = "unknown"
+    for line in lines[:12]:
+        if line.get("type") == "PLANNER_RESPONSE" and line.get("model"):
+            inferred_model = normalize_model(str(line.get("model")))
+            if inferred_model != "unknown":
+                break
+
+    # 1. Conversation racine directe (USER / USER_EXPLICIT / USER_INPUT dès le départ)
+    # PRIORITAIRE : évite qu'une conversation ROOT lisant une note mentionnant un ancien sous-agent
+    # (ex. "auditeur-alignement") soit reclassée à tort en sous-agent.
+    for line in lines[:3]:
+        source = line.get("source")
+        msg_type = line.get("type")
+        if source in ("USER", "USER_EXPLICIT") or msg_type == "USER_INPUT":
+            return "ROOT", inferred_model if inferred_model != "unknown" else "inherit", "Conversation principale (ROOT)"
+
+    # 2. Vérification des artefacts résiduels dans scratch/
     scratch_dir = conv_dir / "scratch"
     if scratch_dir.is_dir():
         for f in scratch_dir.iterdir():
             fn = f.name.lower()
             if "sources_eclaireur" in fn:
-                return "eclaireur", "unknown", "Éclaireur (déduit via scratch)"
+                return "eclaireur", inferred_model, "Éclaireur (déduit via scratch)"
             if "sources_executant" in fn:
-                return "executant", "unknown", "Exécutant (déduit via scratch)"
+                return "executant", inferred_model, "Exécutant (déduit via scratch)"
             if "sources_audit" in fn:
-                return "auditeur-alignement", "unknown", "Auditeur (déduit via scratch)"
+                return "auditeur-alignement", inferred_model, "Auditeur (déduit via scratch)"
 
-    # 2. Vérification des premiers messages échangés
-    for line in lines[:5]:
+    # 3. Vérification des premiers messages échangés (sous-agents / workers démarrant sur SYSTEM_MESSAGE)
+    for line in lines[:8]:
         content = str(line.get("content", "")).lower()
         if "tu es un éclaireur" in content or "sources_eclaireur" in content:
-            return "eclaireur", "unknown", "Éclaireur (déduit via prompt)"
+            return "eclaireur", inferred_model, "Éclaireur (déduit via prompt)"
         if "tu es un exécutant" in content or "sources_executant" in content or "implementation_plan" in content:
-            return "executant", "unknown", "Exécutant (déduit via prompt)"
+            return "executant", inferred_model, "Exécutant (déduit via prompt)"
         if "tu es un auditeur" in content or "sources_audit" in content or "auditeur-alignement" in content:
-            return "auditeur-alignement", "unknown", "Auditeur (déduit via prompt)"
+            return "auditeur-alignement", inferred_model, "Auditeur (déduit via prompt)"
         if "tu es le **superviseur de projet**" in content or "superviseur-projet" in content:
-            return "superviseur-projet", "inherit", "Superviseur Projet (déduit via prompt)"
-        if "image-generator" in content:
-            return "image-generator", "unknown", "Générateur d'image (déduit)"
+            return "superviseur-projet", inferred_model if inferred_model != "unknown" else "inherit", "Superviseur Projet (déduit via prompt)"
+        if "image-generator" in content or "generated image is saved at" in content:
+            return "image-generator", inferred_model, "Générateur d'image (déduit)"
+        if (
+            "swarm_monitor" in content
+            or "shared message board" in content
+            or "swarm board" in content
+            or "you are a worker in a swarm" in content
+        ):
+            return "swarm-worker", inferred_model if inferred_model != "unknown" else "inherit", "Worker /swarm (déduit)"
 
-    # 3. Vérification de conversation racine directe (USER input au départ)
-    for line in lines[:3]:
-        source = line.get("source")
-        msg_type = line.get("type")
-        if source == "USER" or msg_type == "USER_INPUT":
-            return "ROOT", "inherit", "Conversation principale (ROOT)"
-
-    return "unknown", "unknown", "Inconnu"
+    return "unknown", inferred_model, "Inconnu"
 
 
 def analyze_conversation(
@@ -463,8 +513,8 @@ def main() -> None:
         sys.stderr.write(f"Erreur: Dossier introuvable: {brain_dir}\n")
         sys.exit(1)
 
-    # 1. Cartographie globale des sous-agents
-    registry = parse_subagent_registry(brain_dir)
+    # 1. Cartographie globale des sous-agents (pré-filtrée sur la fenêtre temporelle)
+    registry = parse_subagent_registry(brain_dir, since_dt=since_dt)
 
     # 2. Analyse des conversations actives dans la fenêtre temporelle
     active_conversations: List[ConversationStats] = []
@@ -660,7 +710,7 @@ def main() -> None:
     )
     print("-" * 130)
 
-    standard_cats = ["ROOT", "eclaireur", "executant", "auditeur-alignement", "superviseur-projet", "self", "image-generator", "unknown"]
+    standard_cats = ["ROOT", "swarm-worker", "eclaireur", "executant", "auditeur-alignement", "superviseur-projet", "self", "image-generator", "unknown"]
     existing_cats = sorted(cat_model_stats.keys(), key=lambda x: standard_cats.index(x) if x in standard_cats else 99)
 
     for cat in existing_cats:

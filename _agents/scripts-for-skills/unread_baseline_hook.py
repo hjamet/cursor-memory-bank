@@ -21,12 +21,14 @@ Invariants (Solution B Dirty-Only + Rasoir d'Ockham) :
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +71,7 @@ SELF_MANAGED_SCRIPTS = (
     "project_memory_cli.py",
     "doc_version_cli.py",
     "unread_baseline_hook.py",
+    "latex_to_markdown.py",
 )
 
 PATH_ARG_KEYS = (
@@ -220,8 +223,83 @@ def resolve_trackable_target(
     return rel_posix, resolved
 
 
+def _is_pid_alive(pid: int) -> bool:
+    """
+    Safe cross-platform PID liveness probe.
+    On Windows, NEVER call `os.kill(pid, 0)` (0 == CTRL_C_EVENT, which sends Ctrl+C
+    to the console process group!). Use Win32 OpenProcess + GetExitCodeProcess instead.
+    """
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return True
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _try_reap_stale_lock(lock_path: Path, stale_s: float) -> bool:
+    try:
+        st = lock_path.stat()
+    except OSError:
+        return True  # disappeared concurrently
+    age = time.time() - st.st_mtime
+    if age > stale_s:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return True
+    if age > 1.0:
+        try:
+            raw = lock_path.read_text(encoding="ascii", errors="ignore").strip()
+            pid_str = raw.split()[0] if raw else ""
+            if pid_str.isdigit() and not _is_pid_alive(int(pid_str)):
+                lock_path.unlink(missing_ok=True)
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _unlink_with_retry(path: Path, max_attempts: int = 12) -> None:
+    for attempt in range(max_attempts):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                return
+            time.sleep(min(0.05, 0.01 * (attempt + 1)))
+        except OSError:
+            return
+
+
 @contextmanager
-def baselines_lock(timeout_s: float = 4.0, stale_s: float = 10.0) -> Iterator[None]:
+def baselines_lock(timeout_s: float = 15.0, stale_s: float = 20.0) -> Iterator[None]:
+    """
+    Shared cross-process OS lockfile in %TEMP% (`slideflow_unread_baselines.lock`),
+    matching SlideFlow's TypeScript `BaselinesStore` lock path identically.
+    """
     lock_path = Path(tempfile.gettempdir()) / "slideflow_unread_baselines.lock"
     deadline = time.monotonic() + timeout_s
     fd: Optional[int] = None
@@ -229,50 +307,108 @@ def baselines_lock(timeout_s: float = 4.0, stale_s: float = 10.0) -> Iterator[No
     while True:
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            os.write(fd, f"{os.getpid()} {time.time():.3f}".encode("ascii"))
-            break
-        except FileExistsError:
             try:
-                age = time.time() - lock_path.stat().st_mtime
-                if age > stale_s:
-                    lock_path.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                pass
+                os.write(fd, f"{os.getpid()} {int(time.time() * 1000)}".encode("ascii"))
+            finally:
+                os.close(fd)
+                fd = None
+            break
+        except (FileExistsError, PermissionError):
+            if _try_reap_stale_lock(lock_path, stale_s):
+                continue
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timeout acquiring lock {lock_path}")
+                raise TimeoutError(f"Timeout ({timeout_s}s) acquiring lock {lock_path}")
             time.sleep(0.015)
 
     try:
         yield
     finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        try:
-            lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _unlink_with_retry(lock_path)
 
 
-def load_baselines(baselines_path: Path) -> Dict[str, Any]:
+def load_baselines(baselines_path: Path, retries: int = 6) -> Dict[str, Any]:
+    """
+    Resilient atomic-compatible JSON reader for `_agents/unread_baselines.json`.
+    Retries briefly on transient Windows handle contention (`PermissionError`) or
+    transient empty/partial reads, then fails fast on genuine corruption.
+    """
     if not baselines_path.exists():
         return {"version": 1, "notes": {}}
-    raw = baselines_path.read_text(encoding="utf-8")
-    data = json.loads(raw)
-    if not isinstance(data, dict) or not isinstance(data.get("notes"), dict):
-        raise ValueError(f"Format invalide dans {baselines_path}: clé 'notes' attendue.")
-    data.setdefault("version", 1)
-    return data
+
+    last_err: Optional[Exception] = None
+    for attempt in range(max(1, retries)):
+        try:
+            raw = baselines_path.read_text(encoding="utf-8")
+            if not raw.strip():
+                raise json.JSONDecodeError("Empty baselines file during concurrent write", raw, 0)
+            data = json.loads(raw)
+            if not isinstance(data, dict) or not isinstance(data.get("notes"), dict):
+                raise ValueError(f"Format invalide dans {baselines_path}: clé 'notes' attendue.")
+            data.setdefault("version", 1)
+            return data
+        except FileNotFoundError:
+            return {"version": 1, "notes": {}}
+        except (PermissionError, json.JSONDecodeError) as e:
+            last_err = e
+            if attempt + 1 < retries:
+                time.sleep(min(0.08, 0.02 * (attempt + 1)))
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    return {"version": 1, "notes": {}}
+
+
+def _write_and_fsync_temp(tmp_path: Path, payload_text: str) -> None:
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(payload_text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _replace_with_windows_retry(tmp_path: Path, dst_path: Path, max_attempts: int = 15) -> None:
+    for attempt in range(max_attempts):
+        try:
+            os.replace(tmp_path, dst_path)
+            return
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                raise
+            time.sleep(min(0.10, 0.015 * (attempt + 1)))
 
 
 def save_baselines(baselines_path: Path, data: Dict[str, Any]) -> None:
+    """
+    Crash-safe atomic write with zero `.tmp` churn inside Obsidian Sync:
+    writes + fsyncs in `%TEMP%` (same volume as vault on Windows) and atomically
+    swaps via `os.replace` with Windows `PermissionError` retries; falls back to
+    same-directory temp file only on cross-device `EXDEV`.
+    """
     baselines_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = baselines_path.with_name(f".{baselines_path.name}.{os.getpid()}.tmp")
-    tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp_path.replace(baselines_path)
+    payload_text = json.dumps(data, indent=2, ensure_ascii=False)
+    nonce = f"{os.getpid()}.{time.time_ns()}.{uuid.uuid4().hex[:6]}"
+    tmp_dir = Path(tempfile.gettempdir())
+    tmp_path = tmp_dir / f".sf_{baselines_path.name}.{nonce}.tmp"
+
+    try:
+        _write_and_fsync_temp(tmp_path, payload_text)
+        try:
+            _replace_with_windows_retry(tmp_path, baselines_path)
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            # Cross-volume fallback: write temp adjacent to target and atomically replace
+            tmp_path.unlink(missing_ok=True)
+            tmp_path = baselines_path.with_name(f".{baselines_path.name}.{nonce}.tmp")
+            _write_and_fsync_temp(tmp_path, payload_text)
+            _replace_with_windows_retry(tmp_path, baselines_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def extract_targets_from_payload(
