@@ -1,43 +1,47 @@
 ---
 name: briefing
-description: "Maintains a living, 100% self-sufficient English Shared Project Note (`notes/Project Overview <Project>.md`) for supervisors and collaborators via `obsidian-comment-share` (`henri-obsidian-share.web.app`): strict first-person singular voice (`I` / `my`, never `we decided`), atomic question headings, concise senior scientific-writing prose (zero bullet lists, numbers in tables, zero em-dashes), zero decorative images (empirical graphs/diagrams only), zero spin or conclusions, strict zero-collaborator-naming rule, `[!quote]` callouts summarizing collaborator feedback with Henri's responses/results, and `[!question]` callouts for open decisions. Trigger on /briefing."
+description: "Maintains a living, 100% self-sufficient English Shared Project Note (`notes/Project Overview <Project>.md`) for supervisors and collaborators via `obsidian-comment-share` (`henri-obsidian-share.web.app`): pure factual status report (strict first-person `I` / `my`, never `we decided`), atomic question headings, concise senior scientific-writing prose (zero bullet lists, numbers in tables, zero em-dashes), zero decorative images (empirical graphs/diagrams only), zero spin or conclusions, strict zero-collaborator-naming rule, `[!quote]` callouts summarizing collaborator feedback with Henri's responses, and ABSOLUTE BAN on unsolicited questions to readers (zero `[!question]` callouts, question subsections, or interrogative body sentences; purge legacy ones on every update; add questions ONLY when Henri explicitly instructs them). Trigger on /briefing."
 ---
 # 📋 `/briefing` — Self-Sufficient Collaborator Project Notes (`obsidian-comment-share`)
 
 **Purpose**: Maintain **one single living English Shared Project Note per research project** (`notes/Project Overview <Project>.md`, replacing legacy dated briefings and Loop pages) published and updated in place on `https://henri-obsidian-share.web.app` via the **`obsidian-comment-share`** plugin CLI (`share_url` persisted in YAML frontmatter so collaborators see exact `vN -> vN+1` AST word-diffs, step with `↑`/`↓`, validate individual diffs with `Ctrl+Enter`, and leave inline comments on text and figures).
 
 > [!IMPORTANT]
-> **Mandatory Co-Activation with [`scientific-writing`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/scientific-writing/SKILL.md)**: Always enforce `scientific-writing` before drafting or updating any `Project Overview <Project>.md` note, and run `avoid-ai-writing` (`detect.js` + `check-style.js`) before publishing.
+> **Mandatory Co-Activation with [`scientific-writing`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/scientific-writing/SKILL.md)**: Always enforce `scientific-writing` before drafting or updating any `Project Overview <Project>.md` note, and run `avoid-ai-writing` (`detect.js` + `check-style.js`) plus the zero-questions check below before publishing.
 
 ---
 
 ## 🎯 1. Core Communication Norms with Supervisors & Collaborators (MANDATORY)
 
-1. **Strict First-Person Singular Voice (`I` / `my`) — NEVER `we` / `our`**:
+1. **Canonical 3-Part Chronological Structure (`Past` / `Present` / `Future`) with Question H2s & H3 Subsections**:
+   - Every `Project Overview <Project>.md` note MUST organize its body into **three main H2 sections** (each phrased as a concise atomic English question ending with `?`, containing atomic question `H3` subsections inside):
+     1. **Past (`What Have I Completed and Verified So Far?`)**: core research question, submitted manuscripts and notification/decision dates, verified empirical tables and plots, and resolved audits/feedback.
+     2. **Present (`What Am I Working On Right Now?`)**: active workstream status table with an explicit **`Status` column (`Done` / `In Progress` / `Todo`)** on every row, live partial results, current observations, and active blockers (factual status report only, zero questions).
+     3. **Future (`What Is My Planned Roadmap and Next Steps?`)**: roadmap, candidate directions, target conference/venue comparisons, and concrete next steps (present plans and trade-offs neutrally; zero questions directed to readers).
+2. **Strict First-Person Singular Voice (`I` / `my`) — NEVER `we` / `our`**:
    - This note is maintained solely by Henri as his personal research briefing to supervisors and collaborators. **Always write in the first person singular (`I ran`, `I propose`, `my analysis`, `my view`)** and **never write *"we decided"*, *"we chose"*, or *"our plan"*** (which falsely implies collaborators already approved pending choices). Refer to shared manuscripts neutrally (*"the submitted manuscript"*, *"the Phase I dataset"*).
-2. **100% English, Atomic Question Headings & Tight Non-Verbose Prose**:
-   - Every `H1` (`#`), `H2` (`##`), and `H3` (`###`) heading MUST be a concise, atomic question in plain academic English ending with `?`.
-   - **Concise continuous paragraphs (`2` to `4` tight sentences), zero bullet lists, numbers in tables**: explain *what I tested*, *why*, *current status* (`Completed`, `In Progress`, `Planned`), and *how to read the table/figure* without verbose padding or multi-clause walls of text. Keep exact numbers, means $\pm$ SEM/SD, test statistics, and $p$-values in Markdown tables and figures (at most 1–2 orientation magnitudes in prose). Target `0` em-dashes (`—`, `--`) and `0` AI clichés (`avoid-ai-writing`).
-3. **ZERO Decorative Images — Empirical Graphs, Plots & Technical Diagrams ONLY**:
+3. **100% English, Atomic Question Headings & Tight Non-Verbose Prose**:
+   - Every `H2` (`##`) and `H3` (`###`) heading MUST be a concise, atomic question in plain academic English ending with `?`. Reserve `?` **exclusively** for structural headings, never for asking readers questions in body prose.
+   - **Concise continuous paragraphs (`2` to `4` tight sentences), zero bullet lists, numbers in tables**: explain *what I tested*, *why*, *current status* (`Done`, `In Progress`, `Todo`), and *how to read the table/figure* without verbose padding or multi-clause walls of text. Keep exact numbers, means $\pm$ SEM/SD, test statistics, and $p$-values in Markdown tables and figures (at most 1–2 orientation magnitudes in prose). Target `0` em-dashes (`—`, `--`) and `0` AI clichés (`avoid-ai-writing`).
+4. **ZERO Decorative Images — Empirical Graphs, Plots & Technical Diagrams ONLY**:
    - **Strictly forbid** AI-generated header illustrations or decorative cover banners (omit `Image:` from body; use only scientific visuals). Only embed data plots, statistical comparison charts, heatmaps, protocol/architecture Mermaid diagrams, and timeline Gantt charts (`![[plot.png]]`).
-4. **100% Self-Sufficient Snapshot & Zero Collaborator Naming**:
-   - **Zero internal vault links or plumbing**: never include `[[notes/...]]`, local `file:///...` paths, script names, internal IDs (`#7201`, `LOOP #...`), server IPs, participant hashes, or low-level hyperparameters. Use only public external URLs (OpenReview, Overleaf view-only link, OSF DOI, published papers).
+5. **100% Self-Sufficient Snapshot & Zero Collaborator Naming**:
+   - **Zero internal vault links or plumbing**: never include `[[notes/...]]`, local `file:///...` paths, script names, internal IDs (`#7201`, `LOOP #...`), server IPs, participant hashes, or low-level hyperparameters. Use only public external URLs (OpenReview, Overleaf view-only link, OSF DOI, live study prototypes, companion `/briefing` share URLs, published papers).
    - **NEVER name any collaborator or supervisor** (`Yash`, `Pamela`, `Michalis`, `Yuanjun`, etc.) anywhere in prose, headings, tables, figures, captions, or callouts, so the exact same link works cleanly for every co-author.
-5. **Collaborator Feedback & My Response Callouts (`[!quote]`)**:
-   - Whenever supervisors or collaborators raise comments, critiques, or requests (by email, in meetings, or via inline web comments), surface them **inside the relevant section** using a compact **`> [!quote] Feedback Addressed: <Topic>`** callout (rendered in slate-indigo on `henri-obsidian-share.web.app`).
-   - Synthetically summarize the feedback raised (grouping related remarks together in `1–2` sentences, zero personal names) and immediately follow with Henri's first-person opinion, action taken, and empirical findings (`Feedback raised: ... My response: ...`), so every co-author sees all prior feedback and outcomes in one place without digging through email threads.
-6. **Zero Spin, Zero "Conclusion" Section & High-Visibility `[!question]` Callouts**:
-   - Include **no "Conclusion" section** and report null, marginal, and counter-intuitive results side-by-side in tables without spin.
-   - Place open methodological or strategic questions inside `> [!question] Question N: <Atomic Question?>` (amber callout) inside the relevant thematic section, written in tight first-person sentences and **immediately preceded by 100% of the decision context** (trade-offs, power, timeline, budget). Remove questions once resolved.
+6. **Collaborator Feedback (`[!quote]`), Zero Spin & ABSOLUTE Ban on Unsolicited Questions**:
+   - Surface prior critiques or requests inside the relevant section using a compact **`> [!quote] Feedback Addressed: <Topic>`** callout (`Feedback raised: ... My response: ...`, zero personal names). Include **no "Conclusion" section** and report null, marginal, and counter-intuitive results side-by-side in tables without spin.
+   - **STRICT ZERO-QUESTIONS RULE — Pure Factual Status Report ONLY** (*directives by Henri, 30/11 & 01/12/2026*): A briefing strictly reports progress, results, designs, and trade-offs. **NEVER invent, add, or keep ANY question directed to supervisors or collaborators on your own initiative** — zero `> [!question]` callouts, zero `"Open Questions"` / `"Decisions Needed"` / `"Strategic Decisions"` subsections, and **zero interrogative sentences in body prose** (*"Should I...?"*, *"Would you prefer...?"*, *"Which option...?"*). Agent-invented questions produce hollow filler repeating the paragraph right above; supervisors leave inline comments freely wherever they wish.
+   - **Sole Exception & Mandatory Legacy Purge**: Include specific supervisor questions **ONLY** when Henri explicitly decides to ask them and instructs you to add them (delete them once resolved). On every update to an existing `Project Overview <Project>.md`, **audit and immediately delete any pre-existing `[!question]` callouts, decision-alignment question subsections, or body-prose questions** not explicitly requested by Henri.
 
 ---
 
 ## 🔄 2. Verification & `obsidian-comment-share` Publication Workflow
 
 ```powershell
-# 1. Verify scientific prose hygiene (0 em-dashes, no AI clichés)
+# 1. Verify scientific prose hygiene (0 em-dashes, no AI clichés) & ZERO unsolicited body questions
 node "c:\Users\hjamet\Documents\VoiceNotes\_agents\scripts-for-skills\avoid-ai-writing\skills\ai-writing-detector\scripts\detect.js" --file "c:\Users\hjamet\Documents\VoiceNotes\notes\Project Overview <Project>.md" --context technical
 node "c:\Users\hjamet\Documents\VoiceNotes\_agents\scripts-for-skills\avoid-ai-writing\scripts\check-style.js" "c:\Users\hjamet\Documents\VoiceNotes\notes\Project Overview <Project>.md" --config technical
+Select-String -Path "c:\Users\hjamet\Documents\VoiceNotes\notes\Project Overview <Project>.md" -Pattern '\[!question\]|^(?!\s*#).*\?(?:\s|$|\*\*|\)|"|'')' # MUST return 0 hits unless Henri explicitly requested specific questions
 
 # 2. Pull any pending collaborator comments, then publish/update the Shared Project Note in place
 node "c:\Users\hjamet\Documents\VoiceNotes\.obsidian\plugins\obsidian-comment-share\cli.cjs" pull
