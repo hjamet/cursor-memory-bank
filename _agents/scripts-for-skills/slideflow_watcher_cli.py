@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """
-slideflow_watcher_cli.py (v2.28.0) — Agnostic CLI for managing SlideFlow
+slideflow_watcher_cli.py (v2.29.0) — Agnostic CLI for managing SlideFlow
 script wake-up watchers in `<vault>/_agents/slideflow_watchers.json`.
 
 Invariants:
 - Strict 1-watcher-per-project/note uniqueness (normalizes `key` and deduplicates by `notePath`).
+- Default check frequency is **15 minutes** (inherited from SlideFlow settings). Individual scripts
+  may override via script frontmatter (`# --- / # interval_min: <N> / # ---` or
+  `# slideflow-interval-min: <N>`) or `--interval-min <N>` (1-1440 min). SOBRIETY RULE: ALWAYS
+  keep the 15-minute default when sufficient; do NOT shorten without a strong operational reason.
+- Optional cross-PC host targeting (`--target-host`, `--exclude-host self`, or frontmatter
+  `target_hosts` / `exclude_hosts`) allows scheduling a one-shot task on the OTHER PC.
 - Shares the exact OS cross-process lock `<tmpdir>/slideflow_watchers.lock` + atomic replace
   protocol with SlideFlow (`atomicJsonStore.ts`).
 - Embeds script source directly inside `_agents/slideflow_watchers.json` by default so Obsidian Sync
-  propagates script updates across all PCs automatically (even though Sync does not sync `.py` files).
+  propagates script updates across all PCs automatically (when "Sync all other types" is enabled).
 - Preserves `activeRun` when an active agent updates/improves its own watcher before finishing.
-- Fail-Fast: invalid arguments, missing script files, corrupted JSON, or lock timeouts always exit != 0.
+- Fail-Fast: invalid arguments, invalid frontmatter, missing script files, corrupted JSON, or lock
+  timeouts always exit != 0.
 """
 
 from __future__ import annotations
@@ -29,13 +36,252 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.28.0"
+VERSION = "2.29.0"
 LOCK_NAME = "slideflow_watchers.lock"
 WATCHERS_REL_PATH = Path("_agents") / "slideflow_watchers.json"
 VALID_RUNTIMES = ("python", "node", "powershell", "bash")
+DEFAULT_POLL_INTERVAL_MIN = 15
+MIN_INTERVAL_MIN = 1
+MAX_INTERVAL_MIN = 1440
 LOCK_TIMEOUT_SEC = 15.0
 LOCK_STALE_SEC = 20.0
 LOCK_DEAD_PID_GRACE_SEC = 1.0
+
+FRONTMATTER_INTERVAL_KEYS = {
+    "interval_min",
+    "check_interval_min",
+    "poll_interval_min",
+    "slideflow_interval_min",
+    "interval",
+}
+FRONTMATTER_TARGET_HOST_KEYS = {
+    "target_hosts",
+    "target_host",
+    "only_hosts",
+    "only_host",
+    "slideflow_target_hosts",
+    "slideflow_target_host",
+}
+FRONTMATTER_EXCLUDE_HOST_KEYS = {
+    "exclude_hosts",
+    "exclude_host",
+    "skip_hosts",
+    "skip_host",
+    "slideflow_exclude_hosts",
+    "slideflow_exclude_host",
+}
+
+
+def normalize_host_list(items: list[str] | None, current_host: str | None = None) -> list[str]:
+    if not items:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items:
+        for part in str(raw).strip().strip("[]").split(","):
+            tok = part.strip().strip('"').strip("'").strip()
+            if not tok:
+                continue
+            if tok.lower() == "none":
+                return []
+            if tok.lower() == "self" and current_host:
+                tok = current_host
+            low = tok.lower()
+            if low not in seen:
+                seen.add(low)
+                out.append(tok)
+    return out
+
+
+def parse_interval_minutes(raw: str) -> int | None:
+    text = (raw or "").strip().strip('"').strip("'").strip().lower()
+    if not text or text in ("default", "auto", "none", "0"):
+        return None
+    m_hour = re.match(r"^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)$", text)
+    if m_hour:
+        mins = int(round(float(m_hour.group(1)) * 60.0))
+        if mins < MIN_INTERVAL_MIN or mins > MAX_INTERVAL_MIN:
+            raise ValueError(
+                f"Interval '{raw}' out of range ({MIN_INTERVAL_MIN}-{MAX_INTERVAL_MIN} min)."
+            )
+        return mins
+    m_min = re.match(r"^(\d+)\s*(?:m|min|mins|minute|minutes)?$", text)
+    if m_min:
+        mins = int(m_min.group(1))
+        if mins < MIN_INTERVAL_MIN or mins > MAX_INTERVAL_MIN:
+            raise ValueError(
+                f"Interval '{raw}' out of range ({MIN_INTERVAL_MIN}-{MAX_INTERVAL_MIN} min)."
+            )
+        return mins
+    raise ValueError(
+        f"Invalid interval '{raw}' (expected integer {MIN_INTERVAL_MIN}-{MAX_INTERVAL_MIN} min, e.g. 15, 5m, 1h, or default)."
+    )
+
+
+def parse_script_frontmatter(script_content: str, current_host: str | None = None) -> dict[str, Any]:
+    """Parses optional SlideFlow frontmatter/header directives from script source (Fail-Fast on invalid values)."""
+    res: dict[str, Any] = {
+        "intervalMin": None,
+        "hasInterval": False,
+        "targetHosts": None,
+        "excludeHosts": None,
+    }
+    if not script_content or not script_content.strip():
+        return res
+
+    lines = script_content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    in_frontmatter = False
+    in_block_doc: str | None = None
+    active_list_key: str | None = None
+
+    def _apply(raw_key: str, raw_val: str) -> None:
+        nonlocal active_list_key
+        key = raw_key.strip().lower().replace("-", "_")
+        val = raw_val.strip()
+        if key in FRONTMATTER_INTERVAL_KEYS:
+            active_list_key = None
+            val_low = val.strip().strip('"').strip("'").strip().lower()
+            if val_low == "0":
+                raise ValueError(
+                    f"Frontmatter ({raw_key}): interval '0' out of range ({MIN_INTERVAL_MIN}-{MAX_INTERVAL_MIN} min; use 'default' to inherit 15 min)."
+                )
+            res["intervalMin"] = parse_interval_minutes(val)
+            res["hasInterval"] = True
+        elif key in FRONTMATTER_TARGET_HOST_KEYS:
+            if not val:
+                active_list_key = "target"
+                if res["targetHosts"] is None:
+                    res["targetHosts"] = []
+            else:
+                active_list_key = None
+                res["targetHosts"] = normalize_host_list([val], current_host)
+        elif key in FRONTMATTER_EXCLUDE_HOST_KEYS:
+            if not val:
+                active_list_key = "exclude"
+                if res["excludeHosts"] is None:
+                    res["excludeHosts"] = []
+            else:
+                active_list_key = None
+                res["excludeHosts"] = normalize_host_list([val], current_host)
+        else:
+            active_list_key = None
+
+    for idx, raw_line in enumerate(lines[:45]):
+        trimmed = raw_line.strip()
+        if idx == 0 and trimmed.startswith("#!"):
+            continue
+        if idx <= 2 and re.match(r"^#\s*-\*-\s*coding[:=]", trimmed, re.IGNORECASE):
+            continue
+
+        if in_block_doc is None:
+            if trimmed.startswith('"""'):
+                if len(trimmed) >= 6 and trimmed.endswith('"""'):
+                    inner = trimmed[3:-3].strip()
+                    m_single = re.match(r"^@?slideflow[-_ ]?interval[-_ ]?min\s*[:=]\s*(.+)$", inner, re.IGNORECASE)
+                    if m_single:
+                        _apply("interval_min", m_single.group(1))
+                    continue
+                in_block_doc = "py3d"
+                if trimmed[3:].strip() == "---":
+                    in_frontmatter = True
+                continue
+            if trimmed.startswith("'''"):
+                if len(trimmed) >= 6 and trimmed.endswith("'''"):
+                    continue
+                in_block_doc = "py3s"
+                if trimmed[3:].strip() == "---":
+                    in_frontmatter = True
+                continue
+            if trimmed.startswith("/*"):
+                if "*/" in trimmed:
+                    continue
+                in_block_doc = "cblock"
+                if re.sub(r"^\*+\s*", "", trimmed[2:]).strip() == "---":
+                    in_frontmatter = True
+                continue
+            if trimmed.startswith("<#"):
+                if "#>" in trimmed:
+                    continue
+                in_block_doc = "psblock"
+                if trimmed[2:].strip() == "---":
+                    in_frontmatter = True
+                continue
+        else:
+            closes = (
+                (in_block_doc == "py3d" and trimmed.endswith('"""'))
+                or (in_block_doc == "py3s" and trimmed.endswith("'''"))
+                or (in_block_doc == "cblock" and trimmed.endswith("*/"))
+                or (in_block_doc == "psblock" and trimmed.endswith("#>"))
+            )
+            if closes:
+                if in_frontmatter:
+                    break
+                in_block_doc = None
+                continue
+
+        is_comment_line = (
+            in_block_doc is not None
+            or trimmed == ""
+            or trimmed.startswith("#")
+            or trimmed.startswith("//")
+            or trimmed.startswith("*")
+        )
+        if not is_comment_line:
+            break
+
+        cleaned = trimmed
+        if cleaned.startswith("#"):
+            cleaned = re.sub(r"^#+\s?", "", cleaned).strip()
+        elif cleaned.startswith("//"):
+            cleaned = re.sub(r"^//+\s?", "", cleaned).strip()
+        elif in_block_doc == "cblock" and cleaned.startswith("*"):
+            cleaned = re.sub(r"^\*+\s?", "", cleaned).strip()
+
+        if cleaned == "---":
+            if not in_frontmatter:
+                in_frontmatter = True
+                active_list_key = None
+                continue
+            break
+
+        if in_frontmatter:
+            if not cleaned:
+                continue
+            if active_list_key and cleaned.startswith("- "):
+                item = cleaned[2:].strip().strip('"').strip("'").strip()
+                if item:
+                    if active_list_key == "target":
+                        res["targetHosts"] = normalize_host_list((res["targetHosts"] or []) + [item], current_host)
+                    else:
+                        res["excludeHosts"] = normalize_host_list((res["excludeHosts"] or []) + [item], current_host)
+                continue
+            kv = re.match(r"^([a-zA-Z0-9_-]+)\s*:\s*(.*)$", cleaned)
+            if kv:
+                _apply(kv.group(1), kv.group(2))
+            continue
+
+        if not cleaned:
+            continue
+        m_int = re.match(r"^@?slideflow[-_ ]?interval[-_ ]?min\s*[:=]\s*(.+)$", cleaned, re.IGNORECASE)
+        if m_int:
+            _apply("interval_min", m_int.group(1))
+            continue
+        m_tgt = re.match(r"^@?slideflow[-_ ]?target[-_ ]?hosts?\s*[:=]\s*(.+)$", cleaned, re.IGNORECASE)
+        if m_tgt:
+            _apply("target_hosts", m_tgt.group(1))
+            continue
+        m_exc = re.match(r"^@?slideflow[-_ ]?exclude[-_ ]?hosts?\s*[:=]\s*(.+)$", cleaned, re.IGNORECASE)
+        if m_exc:
+            _apply("exclude_hosts", m_exc.group(1))
+            continue
+        m_cmp = re.match(r"^@?slideflow\s*:\s*(.+)$", cleaned, re.IGNORECASE)
+        if m_cmp:
+            for pair in re.split(r"[;,]", m_cmp.group(1)):
+                mp = re.match(r"^([a-zA-Z0-9_-]+)\s*[:=]\s*(.+)$", pair.strip())
+                if mp:
+                    _apply(mp.group(1), mp.group(2))
+
+    return res
 
 
 def utc_now_iso() -> str:
@@ -300,6 +546,24 @@ def cmd_upsert(args: argparse.Namespace, vault: Path) -> None:
             raise ValueError("--args-json must be a JSON array of strings.")
         parsed_args = loaded
 
+    host = socket.gethostname()
+    parsed_frontmatter: dict[str, Any] | None = None
+    if script_content is not None:
+        parsed_frontmatter = parse_script_frontmatter(script_content, current_host=host)
+
+    explicit_interval_set = args.interval_min is not None
+    explicit_interval_val: int | None = None
+    if explicit_interval_set:
+        explicit_interval_val = parse_interval_minutes(args.interval_min)
+
+    explicit_target_hosts: list[str] | None = None
+    if args.target_host is not None:
+        explicit_target_hosts = normalize_host_list(args.target_host, current_host=host)
+
+    explicit_exclude_hosts: list[str] | None = None
+    if args.exclude_host is not None:
+        explicit_exclude_hosts = normalize_host_list(args.exclude_host, current_host=host)
+
     def _mutate(target: Path) -> dict[str, Any]:
         store = read_store(target)
         watchers = store["watchers"]
@@ -314,7 +578,6 @@ def cmd_upsert(args: argparse.Namespace, vault: Path) -> None:
 
         now = dt.datetime.now(dt.timezone.utc)
         now_iso = now.isoformat().replace("+00:00", "Z")
-        host = socket.gethostname()
 
         entry: dict[str, Any] = dict(prev) if isinstance(prev, dict) else {}
         entry["key"] = canonical_key
@@ -355,6 +618,29 @@ def cmd_upsert(args: argparse.Namespace, vault: Path) -> None:
             entry["model"] = args.model.strip()
         elif "model" not in entry:
             entry["model"] = ""
+
+        # Check interval override (default: None -> inherits SlideFlow 15-min default)
+        if explicit_interval_set:
+            entry["checkIntervalMin"] = explicit_interval_val
+        elif parsed_frontmatter is not None:
+            entry["checkIntervalMin"] = parsed_frontmatter["intervalMin"]
+        elif "checkIntervalMin" not in entry:
+            entry["checkIntervalMin"] = None
+
+        # Host targeting (cross-PC tasks: --target-host / --exclude-host self or script frontmatter)
+        if explicit_target_hosts is not None:
+            entry["targetHosts"] = explicit_target_hosts
+        elif parsed_frontmatter is not None and parsed_frontmatter["targetHosts"] is not None:
+            entry["targetHosts"] = parsed_frontmatter["targetHosts"]
+        elif "targetHosts" not in entry:
+            entry["targetHosts"] = []
+
+        if explicit_exclude_hosts is not None:
+            entry["excludeHosts"] = explicit_exclude_hosts
+        elif parsed_frontmatter is not None and parsed_frontmatter["excludeHosts"] is not None:
+            entry["excludeHosts"] = parsed_frontmatter["excludeHosts"]
+        elif "excludeHosts" not in entry:
+            entry["excludeHosts"] = []
 
         if args.timeout_sec is not None:
             if args.timeout_sec < 5 or args.timeout_sec > 600:
@@ -431,9 +717,17 @@ def cmd_list(args: argparse.Namespace, vault: Path) -> None:
         state = "ENABLED" if w.get("enabled", True) else "PAUSED"
         run = w.get("activeRun")
         run_txt = f" | ACTIVE on {run.get('host')} ({run.get('jobId')})" if isinstance(run, dict) else ""
+        iv = w.get("checkIntervalMin")
+        iv_txt = f"{iv}m(custom)" if iv else f"{DEFAULT_POLL_INTERVAL_MIN}m(default)"
+        hosts_parts: list[str] = []
+        if w.get("targetHosts"):
+            hosts_parts.append("only=" + ",".join(w["targetHosts"]))
+        if w.get("excludeHosts"):
+            hosts_parts.append("exclude=" + ",".join(w["excludeHosts"]))
+        hosts_txt = f" | hosts={';'.join(hosts_parts)}" if hosts_parts else ""
         print(
             f"- {key} [{state}] ({w.get('label', key)}) | runtime={w.get('runtime')} | "
-            f"lastExit={w.get('lastCheckExitCode')} | safety={w.get('safetyWakeAt')}{run_txt}"
+            f"interval={iv_txt}{hosts_txt} | lastExit={w.get('lastCheckExitCode')} | safety={w.get('safetyWakeAt')}{run_txt}"
         )
 
 
@@ -513,6 +807,23 @@ def main() -> int:
     p_up.add_argument("--handoff-file", default=None, help="Read handoff instructions from a UTF-8 file")
     p_up.add_argument("--safety-hours", type=float, default=None, help="Safety wake horizon in hours (<=0 disables)")
     p_up.add_argument("--safety-at", default=None, help="Explicit ISO timestamp for safety wake ('none' disables)")
+    p_up.add_argument(
+        "--interval-min",
+        default=None,
+        help="Optional check interval override (1-1440 min, e.g. 5m, 1h, or 'default'/'0' to reset). RECOMMENDATION: keep the 15m default unless truly needed; can also be declared in script frontmatter (# --- / # interval_min: <N> / # ---).",
+    )
+    p_up.add_argument(
+        "--target-host",
+        action="append",
+        default=None,
+        help="Restrict watcher to specific PC hostname/username (repeatable; 'none' clears).",
+    )
+    p_up.add_argument(
+        "--exclude-host",
+        action="append",
+        default=None,
+        help="Skip watcher on specific PC hostname/username (repeatable; use 'self' for this PC to target the OTHER PC; 'none' clears).",
+    )
     p_up.add_argument("--model", default=None, help="Optional Antigravity model override")
     p_up.add_argument("--timeout-sec", type=int, default=None, help="Script execution timeout in seconds (5-600)")
     p_up.add_argument("--enabled", type=parse_bool, default=None, help="Enable or pause watcher (true/false)")
