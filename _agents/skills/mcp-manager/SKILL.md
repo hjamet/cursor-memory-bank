@@ -25,12 +25,9 @@ Le fichier `mcp_servers.json` utilise la structure standard `mcpServers` :
 ```json
 {
   "mcpServers": {
-    "aivc": {
-      "command": "C:\\Users\\Jamet\\.aivc\\venv\\Scripts\\python.exe",
-      "args": ["-m", "aivc.proxy"],
-      "env": {
-        "AIVC_STORAGE_ROOT": "C:\\Users\\Jamet\\.aivc\\storage"
-      }
+    "consensus": {
+      "command": "npx.cmd",
+      "args": ["-y", "mcp-remote", "https://mcp.consensus.app/mcp"]
     },
     "remote_service": {
       "url": "https://api.example.com/sse",
@@ -124,6 +121,5 @@ Pour réduire le bruit et protéger le contexte LLM, `mcp-cli` permet de restrei
 
 ## 5. Bonnes Pratiques & Gestion du Contexte LLM
 
-- **Ne pas surcharger le contexte** : Au lieu d'enregistrer de nombreux serveurs MCP lourds directement en MCP eager/lazy dans la session d'agent (seul `playwright` reste monté dans `.gemini/antigravity/mcp_config.json`), utiliser `mcp-cli` pour exécuter ponctuellement des outils à la demande (`aivc`, `composio`, `doc-version`).
+- **Ne pas surcharger le contexte** : Au lieu d'enregistrer de nombreux serveurs MCP lourds directement en MCP eager/lazy dans la session d'agent (seul `playwright` reste monté dans `.gemini/antigravity/mcp_config.json`), utiliser `mcp-cli` pour exécuter ponctuellement des outils à la demande (`composio`, `consensus` ; les serveurs MCP `aivc` et `doc-version` étant définitivement désinstallés).
 - **Validation** : Toujours exécuter `mcp-cli info <server>` après l'ajout d'un serveur dans `mcp_servers.json` pour s'assurer que la connexion s'établit et que les outils répondent correctement.
-- **Démon AIVC Persistant (`aivc.proxy` / `aivc.daemon`)** : `@wong2/mcp-cli` (v2.0.0) fermant le processus stdio après chaque appel, `aivc` utilise le pont léger `python -m aivc.proxy` (bibliothèque standard pure, démarrage ~25 ms) qui démarre automatiquement en arrière-plan hors du Job Object Windows (via WMI `Win32_Process.Create`) le démon `aivc.daemon` (`127.0.0.1:18765`). Ce démon conserve en RAM le modèle ONNX FastEmbed, ChromaDB et le thread de synchronisation Google Drive (`AIVC_Sync/files/`), réduisant le temps d'appel de ~3,5 s à **< 80 ms**. Commandes de contrôle direct : `aivc daemon status`, `aivc daemon start`, `aivc daemon stop`.

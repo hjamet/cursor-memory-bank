@@ -22,6 +22,8 @@ Invariants (Solution B Dirty-Only + Rasoir d'Ockham) :
 from __future__ import annotations
 
 import errno
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -69,9 +71,9 @@ SHELL_TOOLS = {
 
 SELF_MANAGED_SCRIPTS = (
     "project_memory_cli.py",
-    "doc_version_cli.py",
     "unread_baseline_hook.py",
     "latex_to_markdown.py",
+    "pdf_to_markdown.py",
 )
 
 PATH_ARG_KEYS = (
@@ -84,7 +86,7 @@ PATH_ARG_KEYS = (
 )
 
 MD_PATH_REGEX = re.compile(
-    r"""(?:"([^"\r\n]+?\.md)"|'([^'\r\n]+?\.md)'|([^\s"'`<>|;&()]+\.md))""",
+    r"""(?:"([^"\r\n]+?\.(?:md|pdf))"|'([^'\r\n]+?\.(?:md|pdf))'|([^\s"'`<>|;&()]+\.(?:md|pdf)))""",
     re.IGNORECASE,
 )
 
@@ -168,7 +170,7 @@ def is_trackable_rel_path(rel_path: str) -> bool:
         return False
     norm = rel_path.replace("\\", "/").lstrip("/")
     lower = norm.lower()
-    if not lower.endswith(".md"):
+    if not (lower.endswith(".md") or lower.endswith(".pdf")):
         return False
     if Path(norm).is_absolute() or ":" in norm:
         return False
@@ -181,6 +183,95 @@ def is_trackable_rel_path(rel_path: str) -> bool:
         if lower.startswith(pref):
             return False
     return True
+
+
+def _get_slideflow_pdf_cache_dir() -> Path:
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return (Path(local_app) / "SlideFlow" / "pdf_cache").resolve()
+    xdg = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return (Path(xdg) / "slideflow-pdf").resolve()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read_pdf_markdown_for_baseline(abs_path: Path, vault_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Returns `(markdown, sha256)` for a vault PDF using SlideFlow's shared off-vault conversion
+    cache (`conversions/<sha256>.json`), invoking `.obsidian/plugins/slideflow/pdf_to_markdown.py`
+    in-process on cache miss so PDF diffs work automatically across agents & PCs.
+    """
+    if not abs_path.is_file():
+        return None, None
+    sha = _sha256_file(abs_path)
+    cache_dir = _get_slideflow_pdf_cache_dir()
+    conv_dir = cache_dir / "conversions"
+    assets_dir = cache_dir / "assets"
+    conv_path = conv_dir / f"{sha}.json"
+
+    converter_script = (vault_root / ".obsidian" / "plugins" / "slideflow" / "pdf_to_markdown.py").resolve()
+    expected_ver: Optional[str] = None
+    if converter_script.is_file():
+        try:
+            head = converter_script.read_text(encoding="utf-8", errors="ignore")[:256]
+            m_ver = re.search(r"SLIDEFLOW_PDF_CONVERTER_VERSION=([^\r\n]+)", head)
+            if m_ver:
+                expected_ver = m_ver.group(1).strip()
+        except OSError:
+            pass
+
+    if conv_path.is_file():
+        try:
+            cached = json.loads(conv_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and isinstance(cached.get("markdown"), str)
+                and (not expected_ver or cached.get("version") == expected_ver)
+            ):
+                return cached["markdown"], sha
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    if not converter_script.is_file():
+        return None, sha
+
+    spec = importlib.util.spec_from_file_location("_sf_pdf_to_markdown", str(converter_script))
+    if spec is None or spec.loader is None:
+        return None, sha
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    res = mod.convert_pdf_to_markdown(abs_path, assets_dir)
+    md = res.get("markdown") if isinstance(res, dict) else None
+    if not isinstance(md, str):
+        return None, sha
+
+    # Populate shared SlideFlow cache atomically so opening in SlideFlow is instant
+    record = {
+        "version": res.get("version", ""),
+        "sha256": sha,
+        "title": res.get("title", abs_path.stem),
+        "pageCount": res.get("pageCount", 1),
+        "markdown": md,
+        "linePages": res.get("linePages", []),
+        "assets": res.get("assets", []),
+    }
+    try:
+        conv_dir.mkdir(parents=True, exist_ok=True)
+        tmp_conv = Path(tempfile.gettempdir()) / f".sf_pdf_conv_{sha[:12]}_{os.getpid()}_{time.time_ns()}.tmp"
+        _write_and_fsync_temp(tmp_conv, json.dumps(record, ensure_ascii=False))
+        try:
+            _replace_with_windows_retry(tmp_conv, conv_path)
+        except OSError:
+            tmp_conv.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return md, sha
 
 
 def resolve_trackable_target(
@@ -446,9 +537,9 @@ def extract_targets_from_payload(
 
     if tool_lower in SHELL_TOOLS:
         cmd = str(args.get("CommandLine") or args.get("command") or "")
-        if not cmd or ".md" not in cmd.lower():
-            return event_name, tool_name, [], False
         cmd_lower = cmd.lower()
+        if not cmd or (".md" not in cmd_lower and ".pdf" not in cmd_lower):
+            return event_name, tool_name, [], False
         if any(s in cmd_lower for s in SELF_MANAGED_SCRIPTS):
             return event_name, tool_name, [], False
         for m in MD_PATH_REGEX.finditer(cmd):
@@ -481,20 +572,31 @@ def handle_pre_tool_use(
         for rel_path, abs_path in targets:
             if rel_path in notes:
                 continue
+            is_pdf = rel_path.lower().endswith(".pdf")
+            pdf_sha: Optional[str] = None
             if abs_path.is_file():
-                baseline_text = abs_path.read_text(encoding="utf-8", errors="replace")
+                if is_pdf:
+                    pdf_md, pdf_sha = _read_pdf_markdown_for_baseline(abs_path, vault_root)
+                    if pdf_md is None:
+                        continue
+                    baseline_text = pdf_md
+                else:
+                    baseline_text = abs_path.read_text(encoding="utf-8", errors="replace")
             elif allow_new_file:
                 baseline_text = ""
             else:
                 continue
 
-            notes[rel_path] = {
+            entry_obj: Dict[str, Any] = {
                 "baseline": baseline_text,
                 "updatedAt": now_iso,
                 "updatedBy": "agent",
                 "summary": f"Auto-captured before {tool_name}",
                 "seenSlides": {},
             }
+            if is_pdf and pdf_sha:
+                entry_obj["pdfSha256"] = pdf_sha
+            notes[rel_path] = entry_obj
             changed = True
 
         if changed:
@@ -525,13 +627,26 @@ def handle_post_tool_use(
                     del notes[rel_path]
                     changed = True
                 continue
-            disk_text = abs_path.read_text(encoding="utf-8", errors="replace")
+            is_pdf = rel_path.lower().endswith(".pdf")
+            if is_pdf:
+                prev_sha = entry.get("pdfSha256")
+                cur_sha = _sha256_file(abs_path)
+                if prev_sha and cur_sha == prev_sha:
+                    del notes[rel_path]
+                    changed = True
+                    continue
+                disk_md, _ = _read_pdf_markdown_for_baseline(abs_path, vault_root)
+                if disk_md is None:
+                    continue
+                disk_text = disk_md
+            else:
+                disk_text = abs_path.read_text(encoding="utf-8", errors="replace")
             if strip_frontmatter(disk_text).strip() == strip_frontmatter(baseline_text).strip():
                 del notes[rel_path]
                 changed = True
                 continue
             # Ensure freshly captured baselines never swallow explicit `[À VALIDER]` sections
-            if not entry.get("seenSlides") and entry.get("updatedBy") == "agent":
+            if not is_pdf and not entry.get("seenSlides") and entry.get("updatedBy") == "agent":
                 cleaned_baseline = strip_unvalidated_sections(baseline_text)
                 if cleaned_baseline != baseline_text:
                     entry["baseline"] = cleaned_baseline
