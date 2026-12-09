@@ -14,7 +14,7 @@ aliases:
 > **Rôle Canonique dans le Cycle de Recherche (5 Skills Orthogonaux)** :
 > 0. [`sota-ideation`](../sota-ideation/SKILL.md) *(EXPLORATION SOTA)* : veille hebdomadaire ou ciblée sur des conférences de haut niveau, lecture critique d'articles récents, mini-reproduction gratuite si faisable et présentation propre du problème sans spoiler pour nourrir l'intuition d'Henri.
 > 1. **`idea-evaluator` (AMONT — Go / No-Go)** : évalue une idée brute ou un synopsis **1 page recto-verso** *avant* d'investir des mois, afin d'éliminer les projets à faible nouveauté ou non publiables en `<= 6 mois`.
-> 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION)* : expérimentation itérative *ceteris paribus* & Rasoir d'Ockham.
+> 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION — strictement sur expériences validées par Henri)* : expérimentation itérative *ceteris paribus* & Rasoir d'Ockham.
 > 3. [`scientific-writing`](../scientific-writing/SKILL.md) *(RÉDACTION)* : prose senior, chiffres en tableaux, *Limitations* concises, *Related Work* affirmé.
 > 4. [`reviewer`](../reviewer/SKILL.md) *(AVAL)* : red-team d'un manuscrit complet rédigé (`Mode 2.A`), relecture officielle (`Mode 2.B`) et audit papier-code (`Mode 3`).
 
@@ -85,7 +85,7 @@ Attribuer **un unique verdict principal** sans ambiguïté, accompagné d'une fo
 
 | Verdict | Critères Objectifs | Action Recommandée |
 | :--- | :--- | :--- |
-| **`🟢 GO (CORE A* / A Main Track)`** | `Novelty >= 3.5`, `Soundness >= 3.5`, délai `<= 6 mois`, delta net vs top-3 Consensus, spike 2–3 sem. défini | Lancer immédiatement le **Spike MVP de 2–3 semaines** (`autoresearch`) avant d'engager le reste du budget / éthique. |
+| **`🟢 GO (CORE A* / A Main Track)`** | `Novelty >= 3.5`, `Soundness >= 3.5`, délai `<= 6 mois`, delta net vs top-3 Consensus, spike 2–3 sem. défini | Proposer à Henri le lancement du **Spike MVP de 2–3 semaines** (`autoresearch` — exécution uniquement après feu vert explicite d'Henri) avant d'engager le reste du budget / éthique. |
 | **`🟡 PIVOT AVANT LANCEMENT`** | `Soundness >= 3.0`, mais `Novelty ∈ [2.5, 3.0[` ou confusion méthodologique corrigeable | **Ne pas lancer en l'état.** Proposer **2 à 3 pivots mécanistes précis** capables de faire passer `Novelty >= 3.5` (ex. passer d'une évaluation comparative à un nouveau mécanisme ciblant la cause racine d'échec), puis ré-évaluer. |
 | **`🟠 RE-ROUTE (Sous-piste / Demo / CORE B / Journal / Composant)`** | `Soundness >= 3.0`, `Novelty ∈ [2.0, 2.5]` ou avantage applicatif/extension plutôt que rupture algorithmique | Évaluer explicitement : **(1) Demo Track** en conférence CORE A (outil fonctionnel, `~40–50 %` d'acceptation), **(2) Sous-piste ciblée / Resource / Benchmark**, **(3) Conférence CORE B** (`ECML-PKDD`, `ECIR`, `CIKM`, `ECAI`, `UMAP`, `EDM`, `L@S`), **(4) Extension Journal** (`Scientific Reports`, `TOIS`, `TIST`, `CSCW/PACMHCI`), ou **(5) Composant secondaire** intégré dans un papier plus fort. |
 | **`🔴 NO-GO / KILL`** | `Novelty <= 2.0` sans pivot crédible, faille fatale de validité, ou horizon `> 6 mois` bloqué | **Stopper immédiatement** avant tout coût irrécupérable (éthique, Prolific, mois de calcul). Archiver le diagnostic en 1 note pour éviter de retester la même impasse. |

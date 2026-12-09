@@ -14,7 +14,7 @@ aliases:
 > **Rôle Canonique dans le Cycle de Recherche (5 Skills Orthogonaux)** :
 > 0. **`sota-ideation` (ÉTAPE 0 — EXPLORATION & PROBLÉMATISATION SOTA)** : scrute chaque semaine (ou à la demande) l'état de l'art récent d'une conférence de haut niveau, dissèque un papier récent en mode reviewer, vérifie gratuitement une partie de ses résultats si faisable et expose le problème nu à Henri pour déclencher son intuition.
 > 1. [`idea-evaluator`](../idea-evaluator/SKILL.md) *(AMONT — Go/No-Go)* : évalue la *Novelty*, la *Soundness* et la faisabilité `<= 6 mois` d'un synopsis 1 page recto-verso issu de la discussion.
-> 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION)* : premiers PoC et expérimentation itérative *ceteris paribus* + Rasoir d'Ockham.
+> 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION — strictement sur expériences validées par Henri)* : premiers PoC et expérimentation itérative *ceteris paribus* + Rasoir d'Ockham.
 > 3. [`scientific-writing`](../scientific-writing/SKILL.md) *(RÉDACTION)* : prose senior, tableaux, *Limitations* concises, workflow FR $\to$ EN fidèle.
 > 4. [`reviewer`](../reviewer/SKILL.md) *(AVAL)* : red-team pré-soumission, relecture officielle et audit papier–code.
 

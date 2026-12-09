@@ -144,7 +144,7 @@ Si la commande s'avère trop opaque et manque de suivi, l'agent est autorisé à
 
 - **Non-Régression des Exigences** : Interdiction de raccourcir `MAX_RUNTIME_HOURS` sous le besoin réel, de sous-allouer la RAM/VRAM réelle d'un nœud ou d'éluder des étapes (`STAGES`).
 - **Interdiction du Bâclage** : Interdiction formelle de réduire le nombre d'époques, de diviser la taille du dataset ou d'augmenter artificiellement le learning rate pour faire terminer la commande plus vite.
-- **Respect de l'Objectif Scientifique** : La commande doit s'exécuter dans les conditions exactes et complètes prévues par Henri.
+- **Respect de l'Objectif Scientifique & Verrou Anti-Expériences Non Validées (`09/12/2026`)** : La commande doit s'exécuter dans les conditions exactes et complètes prévues par Henri. L'auto-recovery autorise uniquement la correction chirurgicale d'un **bug technique évident, crash, deadlock ou problème immédiat d'entraînement** sur l'expérience **déjà validée** ; **interdiction absolue** d'introduire ou lancer une nouvelle méthode, variante ou expérience supplémentaire pour tester une hypothèse sans accord préalable explicite d'Henri (cf. [`autoresearch`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/autoresearch/SKILL.md) & [`pomodoro-projets.md`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/rules/pomodoro-projets.md)).
 
 ---
 
@@ -256,6 +256,7 @@ L'agent n'émet des synthèses et notifications **QUE sous l'un des trois décle
 | **Ignorer l'absence de logs > 20 min** | Laisser tourner indéfiniment un processus en deadlock ou en gel matériel. | Alerte anti-deadlock : investiguer dès 20 min sans logs, kill et relance sur checkpoint. |
 | **Insérer un `print` dans une boucle batch** | Ralentissement I/O majeur, saturation disque. | Log périodique uniquement aux bornes ou tous les $N$ batches ($N \ge 100$). |
 | **Dégrader le protocole scientifique (époques, dataset, `STAGES`) pour passer en force** | Corruption de la validité scientifique de l'expérience. | Ajuster les ressources (`meta.cluster`/`.cluster-ci`) proprement sans jamais amputer le protocole. |
+| **Introduire une nouvelle méthode, variante ou expérience supplémentaire non validée (`09/12/2026`)** | Mélange de résultats non validés avec les expériences décidées par Henri. | Limiter l'auto-recovery aux bugs/crashes/problèmes immédiats d'entraînement sur l'expérience existante ; exposer toute nouvelle hypothèse à Henri avant exécution. |
 | **Ajouter un `try/except: pass` silencieux** | Corruption indétectable de l'expérimentation. | Règle Fail-Fast : traiter la cause racine exacte sans masquer l'exception. |
 | **Envoyer des messages de routine à chaque réveil cron (Chatter)** | Saturation du fil de discussion et bruit inutile. | Silence Nominal strict : émettre exclusivement sur les 3 déclencheurs certifiés. |
 | **Déclarer le succès dès l'exit code 0** | Livrables vides ou fichiers corrompus ignorés. | Contrôle médico-légal obligatoire des fichiers et des métriques avant validation. |

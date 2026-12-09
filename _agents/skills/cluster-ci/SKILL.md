@@ -35,11 +35,11 @@ description: "Orchestration DVC, GitOps et pipelines d'entraînement sur cluster
 
 Situé à la racine du projet de recherche (version minimaliste lorsque chaque stage déclare son propre `meta.cluster` dans `dvc.yaml`) :
 ```ini
-# Durée maximale obligatoire (1 à 24 heures)
-MAX_RUNTIME_HOURS=24
-
 # Optionnel : priorité globale (high | normal | low | extra_low), whitelist globale ou ciblage d'étapes
+# Ne PAS renseigner MAX_RUNTIME_HOURS par défaut : défaut automatique selon priorité
+# (24 h en high/normal, 48 h en low, illimité en extra_low — respecté uniquement si écrit explicitement).
 # PRIORITY=normal
+# MAX_RUNTIME_HOURS=24
 # ALLOWED_WORKERS=HEC45801,HEC45803
 # STAGES=step_a,step_b
 
@@ -54,20 +54,21 @@ MAX_RUNTIME_HOURS=24
 
 Cluster-CI opère selon deux modes d'exécution distincts. Le choix du mode est critique pour la résilience des calculs.
 
-### 🖥️ Mode B : Synchrone Interactif (`cluster-run` CLI) — DÉFAUT EN DÉVELOPPEMENT ACTIF & SESSIONS SURVEILLÉES
+### 🖥️ Mode B : Synchrone & Résilient (`cluster-run --resilient` / `cluster-run`) — DÉFAUT POUR TOUS LES LANCEMENTS
 
 > [!IMPORTANT]
-> **Quand l'utiliser (DÉFAUT)** : Pour **tout développement actif, itération expérimentale ou session surveillée par l'agent** (y compris runs longs tant que le PC/agent reste actif). Permet d'obtenir les logs en direct (`ppng.io` + `.cluster-ci-logs/`), de voir l'attribution des nœuds en temps réel, de rapatrier immédiatement les résultats et d'itérer sans délai.
+> **Quand l'utiliser (DÉFAUT)** :
+> - **`cluster-run --resilient` (DÉFAUT pour les agents & runs longs)** : crée un shadow commit (`[resilient]`) sur `cluster-draft/<user>`, streame les logs en direct hors VPN via le tunnel multi-PC `ppng.io` (`log_stream_relay.py`), synchronise automatiquement `metrics`/`plots`/`dvc.lock` toutes les `10 s` et en fin de run, **ET laisse le job continuer sur le cluster** même si le terminal est fermé, `Ctrl+C` est pressé ou le PC est éteint (`recover_orphaned_run()` n'annule jamais un run résilient). Reprise en direct depuis n'importe quel PC hors VPN via `cluster-run attach` (ou `cluster-run resume`), gestion/annulation via `cluster-run jobs` ou `cluster-run cancel`. Fonctionne aussi avec `--local --resilient` (zéro GitHub, zéro `ppng.io`).
+> - **`cluster-run` (sans flag — tests courts / debug rapide)** : comportement inchangé — `Ctrl+C` ou fermeture du terminal annule immédiatement le job distant et libère les ressources GPU/RAM.
 
-- **Fonctionnement interne** : La commande locale `cluster-run` crée un shadow commit sur une branche temporaire `cluster-draft/<user>`, enregistre le **PID local** dans `.cluster-ci-run.json` et streame les logs en direct. Lancée en tâche de fond dans le terminal de l'agent (`$env:PYTHONUNBUFFERED="1"`), elle reste vivante tant que la session/le PC reste actif.
-- **Rapatriement 100 % automatique (zéro `git pull`)** : `cluster-run` (Shadow Push comme `--local`) synchronise automatiquement `metrics`, `plots` et `dvc.lock` localement toutes les `10 s`, à chaque push `[DVC-Git-Helper]`, et systématiquement en fin de run (même sur échec). Ne jamais demander de `git pull` après un `cluster-run` (`cluster-run sync` suffit en cas de coupure réseau).
-- **Attention en cas d'extinction PC** : Si le processus local est tué brutalement (arrêt machine, veille), `recover_orphaned_run()` annule le job distant. Dans ce seul cas (PC qui va être éteint / `/advance` hors présence), basculer sur le **Mode A**.
-- **Drapeau halluciné éliminé** : Le flag `--background` N'EXISTE PAS dans la CLI `cluster-run`.
+- **Tunnel de logs live multi-PC hors VPN (`log_stream_relay.py`)** : GitHub Actions n'affichant les logs qu'une fois le job terminé, le flux en direct repose sur le canal de contrôle `ppng.io` (`cluster-ci-ctl-<sha>` négociant un flux dédié `cluster-ci-log-<sha>-<sid>` avec heartbeats `♥ <byte_offset>` et watchdog 60 s), avec repli automatique sur le canal hérité `cluster-ci-log-<sha>`.
+- **Rapatriement 100 % automatique (zéro `git pull`)** : `cluster-run` (standard, `--resilient`, `attach` comme `--local`) synchronise automatiquement `metrics`, `plots` et `dvc.lock` localement toutes les `10 s`, à chaque push `[DVC-Git-Helper]`, et systématiquement en fin de run (même sur échec). Ne jamais demander de `git pull` après un `cluster-run` (`cluster-run sync` suffit en cas de coupure réseau).
+- **Drapeau halluciné éliminé** : Le flag `--background` N'EXISTE PAS dans la CLI `cluster-run` (utiliser `--resilient` ou le Mode A).
 
-### 🚀 Mode A : Asynchrone Déconnecté (Tag Git `cluster-run`) — UNIQUEMENT SI PC ÉTEINT / `/advance` HORS PRÉSENCE
+### 🚀 Mode A : Asynchrone Déconnecté (Tag Git `cluster-run`) — POUR `/advance` HORS PRÉSENCE SUR BRANCHE GIT DÉDIÉE
 
 > [!WARNING]
-> **À éviter en développement actif** : le tag Git seul prive l'agent des logs en direct et de la synchro temps réel. Réserver le Mode A **exclusivement** aux runs lancés juste avant d'éteindre le PC ou en session autonome `/advance` sans terminal persistant.
+> **Préférer `cluster-run --resilient` en développement actif** : le tag Git seul ne lance pas de synchro locale tant qu'on ne fait pas `cluster-run attach` ou `git pull`. Réserver le Mode A aux sessions autonomes `/advance` poussant directement sur une branche Git dédiée `auto/<slug>` (et noter que `cluster-run attach` permet désormais aussi de suivre en direct hors VPN un run Mode A !).
 
 1. **Commit & Push sur la branche de travail** :
    ```bash
@@ -144,16 +145,19 @@ stages:
 
 | Commande | Description |
 |---|---|
-| `cluster-run` | Soumet un shadow commit, pousse la branche draft, suit les logs en direct et extrait les résultats une fois terminé (Mode B interactif) |
-| `cluster-run queue` | Affiche en direct l'état des workers (GPU/RAM/jobs actifs) et la file d'attente ordonnée avec les préfixes `job_id` |
-| `cluster-run list` | Affiche l'historique récent des runs avec ID, statut et timestamps |
-| `cluster-run view [run_id]` | Affiche les logs d'un run spécifique (dernier run par défaut) |
-| `cluster-run cancel [run_id \| --job-id <id>]` | Stoppe un job sur le Headnode (y compris `main` / `--local` via préfixe `job_id`) et annule le run GHA associé |
+| `cluster-run --resilient` | **(DÉFAUT agents / runs longs)** Soumet un shadow commit `[resilient]`, streame les logs en direct hors VPN et **laisse le job tourner** si le terminal est fermé, `Ctrl+C` est pressé ou le PC est éteint (compatible `--local --resilient`) |
+| `cluster-run` | Soumet un shadow commit standard, streame les logs en direct et annule le job sur `Ctrl+C` / fermeture terminal (idéal pour tests courts) |
+| `cluster-run attach [id]` *(alias `resume`)* | Reprend le streaming de logs en direct **depuis n'importe quel PC hors VPN** pour **tous** les runs GitOps (`--resilient`, `shadow` et commits/tags `git tag -f cluster-run`, y compris après bascule vers le relais détaché Headnode), résout automatiquement la branche réelle pour la synchro `metrics`/`plots`/`dvc.lock` (`Ctrl+C` détache sans annuler) |
+| `cluster-run jobs` | Menu interactif CLI (hors VPN en GitOps ou sur Headnode avec `--local`) listant les runs `[resilient]`, `[commit/tag]` et `shadow` pour consulter les logs en direct (`a`), annuler (`k`) ou synchroniser la branche résolue (`s`) |
+| `cluster-run queue` | Affiche en direct l'état des workers (GPU/RAM/jobs actifs) et la file d'attente ordonnée avec les préfixes `job_id` (nécessite réseau UNIL / VPN) |
+| `cluster-run list` | Affiche l'historique récent des runs GHA avec ID, statut et timestamps |
+| `cluster-run view [run_id]` | Reprend le flux live d'un run actif hors VPN, ou affiche les logs archivés d'un run terminé |
+| `cluster-run cancel [run_id \| --job-id <id>]` | Stoppe un job (auto-détecte le run actif sans argument ; fonctionne hors VPN via `gh run cancel` déclenchant l'arrêt gracieux `submit_job.py` côté cluster, et sur Headnode / `--local`) |
 | `cluster-run sync` | Synchronise manuellement les métriques, plots et `dvc.lock` locaux depuis la branche distante |
 | `cluster-update --hot` | Déploie `UNIL-DESI/cluster-ci` à chaud sur Headnode + workers **sans annuler aucun job en cours** (redémarrage control plane ~2 s + ré-adoption live des exécuteurs) |
 
 > [!CAUTION]
-> **Élimination formelle du drapeau `--background`** : L'option `cluster-run --background` est une hallucination et n'existe pas. Pour tout travail en arrière-plan ou déconnecté, utiliser le **Mode A : Git tag `cluster-run`**.
+> **Élimination formelle du drapeau `--background`** : L'option `cluster-run --background` est une hallucination et n'existe pas. Pour lancer un run qui survit à la fermeture du terminal ou à l'extinction du PC tout en gardant les logs en direct, utiliser **`cluster-run --resilient`** (ou le **Mode A : Git tag `cluster-run`** en `/advance` sur branche dédiée).
 
 ---
 
@@ -162,9 +166,9 @@ stages:
 > [!IMPORTANT]
 > **Instructions d'exécution lors d'une demande de lancement de calculs :**
 >
+> 0. **Verrou Anti-Expériences Non Validées (`09/12/2026`)** : ne soumettre sur le cluster (`cluster-run`, Mode A ou DVC) **que des expériences explicitement validées par Henri**. Corriger immédiatement un **bug technique évident, un crash ou un problème immédiat d'entraînement/ressources** sur une expérience existante validée reste autorisé (point 3 ci-dessous) ; en revanche, **interdiction absolue** d'introduire ou de lancer de sa propre initiative une nouvelle méthode, variante algorithmique ou expérience supplémentaire pour tester une hypothèse (s'arrêter au diagnostic, exposer la proposition à Henri et attendre son feu vert — cf. `autoresearch` & `pomodoro-projets.md`).
 > 1. **Sélection du Mode** :
->    - **En développement actif / session surveillée (DÉFAUT)** : Toujours lancer `cluster-run` dans le terminal en tâche de fond (`$env:PYTHONUNBUFFERED="1"`) pour disposer des logs en direct via `ppng.io` et `.cluster-ci-logs/`, suivre l'attribution des nœuds en temps réel, bénéficier du rapatriement automatique (`metrics`/`plots`/`dvc.lock` sans `git pull`) et itérer immédiatement.
->    - **Exclusivement si le PC va être éteint ou en `/advance` hors présence** : Utiliser le Mode A (`git tag -f cluster-run && git push -f origin cluster-run`).
+>    - **DÉFAUT pour les agents & runs longs** : Toujours lancer **`cluster-run --resilient`** dans le terminal en tâche de fond (`$env:PYTHONUNBUFFERED="1"`) pour disposer des logs en direct hors VPN via le relais multi-PC `ppng.io` + `.cluster-ci-logs/`, bénéficier du rapatriement automatique (`metrics`/`plots`/`dvc.lock` sans `git pull`), et **garantir que le job continue de tourner même si Henri ferme son terminal ou éteint son ordinateur** (reprise multi-PC via `cluster-run attach`, arrêt via `cluster-run jobs` ou `cluster-run cancel`). Réserver `cluster-run` sans `--resilient` aux micro-tests jetables, et le Mode A (`git tag -f cluster-run`) aux branches autonomes `/advance`.
 > 2. **Vigie Autonome Obligatoire (`schedule`) — Zéro Job Abandonné, Zéro Corvée Manuelle** : Dès qu'un job Cluster-CI est lancé (`cluster-run` en arrière-plan ou Mode A) ou en file d'attente derrière un autre chercheur, l'agent arme immédiatement un réveil périodique via `schedule` (ex. horaire `CronExpression: "0 * * * *"`, `MaxIterations: 24` en file/long run, ou double palier `monitor-command` dès démarrage) pour : (a) vérifier que le job ne reste jamais bloqué/zombie (logs de la tâche `cluster-run`, `/job_status/<id>`, `/scheduler_status`), (b) auto-diagnostiquer, corriger chirurgicalement et relancer en cas d'échec ou de gel (`> 20 min` sans log une fois actif), et (c) auditer les résultats dès la fin (`cluster-run` les rapatrie déjà automatiquement ; exécuter `git pull origin <branche>` soi-même uniquement en Mode A) puis mettre à jour la note projet. **Interdiction de déléguer la surveillance d'un job ou son rapatriement dans la task list d'Henri.**
 > 3. **Auto-Recovery en cas d'échec** : Lire l'erreur exacte dans les logs (`cluster-run` `.cluster-ci-logs/` ou `/job_logs/<job_id>`), corriger la cause racine (y compris dans `dvc.yaml` `meta.cluster`, `.cluster-ci` ou le dépôt `cluster-ci` lui-même après `git pull`), et relancer `cluster-run`.
 > 4. **Audit Critique Manuel des Sorties Intermédiaires (Zéro test unitaire, Zéro confiance aveugle dans les moyennes)** : À chaque étape d'un pipeline DVC (extraction, génération synthétique, entraînement, évaluation), **ne jamais se contenter d'un code retour `0` ni d'une métrique agrégée** : ouvrir et lire manuellement un échantillon réel des données intermédiaires produites à chaque étape (ex. vérifier qu'un corpus dit « humain » ne contient pas de listes à puces IA, qu'une reformulation ne boucle pas ou ne recopie pas l'entrée à 95 %, que la loss converge réellement, et valider les sorties finales sur le vrai canal externe comme `gptzero.me` via Playwright plutôt que sur un seul proxy local).
