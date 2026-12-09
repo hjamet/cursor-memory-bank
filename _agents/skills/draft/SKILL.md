@@ -4,40 +4,36 @@ description: "Relecture chirurgicale, complétion de balises <XXX> et polissage 
 ---
 # ✍️ Comment le Skill /draft Assure-t-il la Relecture, la Complétion et la Retouche Chirurgicale sans Altérer la Voix d'Henri ?
 
-Ce skill formalise le **protocole obligatoire de rédaction, relecture, correction et retouche chirurgicale** de **tout texte destiné à un humain particulier ou visant à être publié en ligne** (courriels, messages Moodle/Slack/Teams, lettres aux éditeurs/reviewers, prose de papiers de recherche, documents officiels, mais aussi **pages et notes publiques Obsidian Publish / `henri-jamet.com`, articles de blog, billets LinkedIn/Medium, profils et `README.md` publics GitHub `hjamet/hjamet`**) pour **Henri Jamet**. Dès qu'un agent (en session interactive, `/one-shot` ou en autonomie `/advance`) doit rédiger, modifier ou polir un texte adressé à un humain ou destiné à être publié, il **DOIT obligatoirement passer par `/draft`** (et conjointement par [`/email-style`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/email-style/SKILL.md) pour tout courriel ou message, ou le skill de projet [`skills/redaction_papier_scientifique.md`](file:///c:/Users/hjamet/Documents/VoiceNotes/skills/redaction_papier_scientifique.md) pour un manuscrit académique). **Garde-fou de publication en 2 temps** : l'agent génère d'abord l'artéfact interactif `/draft` (`_agents/project_diffs/🤖 <Nom>.md`) pour relecture par Henri, et ne procède à la mise en ligne ou publication effective qu'une fois qu'Henri a explicitement validé le texte (*« OK, publie-le »*). Il garantit une élimination sans faille des coquilles et des maladresses institutionnelles tout en érigeant un rempart infranchissable contre la dérive « LLM-like » et la réécriture intégrale courante des LLM.
+Ce skill formalise le **protocole obligatoire de rédaction, relecture, correction et retouche chirurgicale** de **tout texte destiné à un humain particulier ou visant à être publié en ligne** (courriels, messages Moodle/Slack/Teams, lettres aux éditeurs/reviewers, prose de papiers de recherche, documents officiels, mais aussi **pages et notes publiques Obsidian Publish / `henri-jamet.com`, articles de blog, billets LinkedIn/Medium, profils et `README.md` publics GitHub `hjamet/hjamet`**) pour **Henri Jamet**. Dès qu'un agent (en session interactive ou `/one-shot`) doit rédiger, modifier ou polir un texte adressé à un humain ou destiné à être publié, il **DOIT obligatoirement passer par `/draft`** (et conjointement par [`/email-style`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/email-style/SKILL.md) pour tout courriel ou message, ou le skill général [`/scientific-writing`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/scientific-writing/SKILL.md) pour tout manuscrit académique, demande de fonds ou réponse aux reviewers). **Garde-fou de publication en 2 temps** : l'agent écrit ou modifie d'abord le brouillon dans sa note Obsidian dédiée (ou convertit le `.tex` via `latex_to_markdown.py` en `notes/Manuscrit <Nom>.md`) afin que son diff soit capturé automatiquement dans SlideFlow (`_agents/unread_baselines.json`, zéro `doc-version`), et ne procède à la mise en ligne ou publication effective qu'une fois qu'Henri a explicitement validé le texte (*« OK, publie-le »*). Il garantit une élimination sans faille des coquilles et des maladresses institutionnelles tout en érigeant un rempart infranchissable contre la dérive « LLM-like » et la réécriture intégrale courante des LLM.
 
 ```mermaid
 flowchart TD
-    A["📝 Brouillon Soumis par Henri (Mémoire ou Fichier Disque)"] --> B["🔒 Scellement Baseline v0 (commit_document mode=draft)"]
+    A["📝 Brouillon Soumis par Henri (Mémoire, Note Obsidian ou .tex)"] --> B["🔒 Capture Automatique Baseline SlideFlow (unread_baseline_hook.py / latex_to_markdown.py)"]
     B --> C["🔍 Étape 1 : Audit de Surface, Balises <XXX> & Pièges Diplomatiques"]
     C --> D["✂️ Étape 2 : Retouche Chirurgicale Scalpel & Contrôle Rétention >= 90%"]
-    D --> E["📊 Étape 3 : Génération d'Artéfact Brain Interactif (get_diff_artifact mode=draft)"]
+    D --> E["📊 Étape 3 : Diff Natif SlideFlow (_agents/unread_baselines.json — Zéro doc-version)"]
     E --> F{"📂 Nature du Support Source ?"}
-    F -->|Mémoire / Chat| G["📋 Restitution Chat : Lien Exclusif Artéfact Brain (Texte Prêt dans le Bloc Dépliant)"]
-    F -->|Fichier Disque| H["💾 Édition In-Situ (replace_file_content) + Lien Exclusif Artéfact Brain dans le Chat"]
+    F -->|Mémoire / Chat| G["📋 Note Brouillon Dédiée ou Restitution Concise dans le Chat (sans ask_question)"]
+    F -->|Note / Manuscrit Disque| H["💾 Édition In-Situ (+ latex_to_markdown.py si .tex) + Lien Cliquable dans le Chat"]
 ```
 
 ---
 
+> [!IMPORTANT]
+> **MISE À JOUR ARCHITECTURALE (`28/11/2026` — Zéro MCP `doc-version`, 100 % SlideFlow + `latex_to_markdown.py`)** :
+> Le serveur MCP `doc-version` est désinstallé. Tous les diffs sur les notes et brouillons Obsidian sont désormais capturés automatiquement par [`unread_baseline_hook.py`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/scripts-for-skills/unread_baseline_hook.py) dans `_agents/unread_baselines.json` et consultés/commentés nativement dans **SlideFlow**. Pour les manuscrits LaTeX (`.tex`), utiliser [`latex_to_markdown.py`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/scripts-for-skills/latex_to_markdown.py) (`--baseline-git <rev> -o "notes/Manuscrit <Nom>.md"`) pour générer la note miroir diffable dans SlideFlow.
+
 ## 0. 🎯 Quelle Est la Règle Canonique de Restitution Arbitrée par Henri ?
 
 > [!IMPORTANT]
-> **RÈGLE FORMELLE D'ARBITRAGE DE RESTITUTION D'HENRI :**
-> - **Génération Systématique d'un Artéfact Unifié par Cible dans `_agents/project_diffs/🤖 <Nom>.md` (`1 cible = 1 artéfact 🤖 <Nom>.md` qui s'écrase lui-même)** : Quel que soit le support source (note Obsidian, fichier externe `code/<repo>/<fichier>` ou message flottant `virtual:<Sujet>`), un artéfact interactif Markdown dédié (`file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/project_diffs/🤖%20<Nom>.md`) est **TOUJOURS généré et écrasé sur place** via l'outil MCP `get_diff_artifact(mode="draft")` en comparant l'état actuel à la dernière baseline validée par Henri (`author="henri"`), avec conversion automatique des `[[wikilinks]]` en liens cliquables Antigravity, contrôle de rétention ($\ge 90\%$), tableau de traçabilité complet et copie en 1 clic depuis `<details><summary>📋 Texte Final Prêt à Copier</summary>`. **Interdiction absolue de regrouper plusieurs courriels/messages dans un même fichier ou de fabriquer un fichier de diff à la main via `write_to_file`.**
-> - **Restitution Exclusive par Lien vers l'Artéfact Brain (Zéro Pollution Textuelle dans le Chat)** :
->   Quelle que soit la source (mémoire ou fichier disque), la restitution dans le chat consiste **EXCLUSIVEMENT** à partager en première ligne le **lien cliquable vers l'artéfact interactif** (`file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/project_diffs/🤖%20<Nom>.md`) généré par la machine (`get_diff_artifact`).
->   * **Justification** : Cela permet à Henri d'inspecter le diff, de laisser des commentaires ciblés directement via l'interface d'artéfact, et de copier le texte propre depuis le bloc natif `<details><summary>📋 Texte Final Prêt à Copier</summary>`. Zéro pollution textuelle dans le fil de discussion.
->   * **Suppression de l'Affichage Intégral dans le Chat** : Interdiction formelle d'afficher le texte rédigé intégralement dans le fil de discussion Antigravity (même pour les textes soumis en mémoire).
-> - **Déclinaison selon le Support Source** :
->   1. **Texte Soumis en Mémoire Pure (Chat sans Fichier Disque)** :
->      * Génération de l'artéfact virtuel (`virtual:draft_message` ➔ `virtual_draft_*.md`) avec son bloc natif `<details><summary>📋 Texte Final Prêt à Copier</summary>`.
->      * Restitution dans le fil de discussion Antigravity **EXCLUSIVEMENT du lien cliquable en première ligne** vers cet artéfact interactif.
->   2. **Texte Issu d'un Fichier Existant sur le Disque (Note Obsidian, Document, etc.)** :
->      * Modification chirurgicale **in-situ** du fichier cible via `replace_file_content` (zéro réécriture complète).
->      * Restitution dans le fil de discussion Antigravity **EXCLUSIVEMENT DU LIEN CLIQUABLE** vers l'artéfact (`file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/project_diffs/🤖%20<Nom>.md`) en première ligne.
->      * **INTERDICTION FORMELLE DE COPIE INTÉGRALE** : Ne jamais recopier le texte entier du fichier dans le fil de discussion.
+> **RÈGLE FORMELLE D'ARBITRAGE DE RESTITUTION D'HENRI (100 % SLIDEFLOW) :**
+> - **Suivi Diff Natif SlideFlow & Zéro Artéfact `🤖` Manuel** : Toute note Obsidian ou sous-note brouillon modifiée sur disque est automatiquement tracée dans `_agents/unread_baselines.json` par `unread_baseline_hook.py` (et tout manuscrit `.tex` est synchronisé dans `notes/Manuscrit <Nom>.md` via `latex_to_markdown.py`). **Interdiction absolue d'appeler `doc-version` ou de créer un fichier `_agents/project_diffs/🤖 <Nom>.md`.**
+> - **Restitution Sobre par Lien Cliquable, Zéro `ask_question` & Inscription Systématique dans la Roadmap** :
+>   Partager le **lien cliquable** vers la note brouillon Obsidian (ou la Note Maîtresse / note miroir modifiée) **sans jamais appeler l'outil `ask_question`** (formellement banni depuis le `18/11/2026`).
+>   * **📋 En `/one-shot` (Double Persistance Roadmap + Task-List finale)** : inscrire chaque brouillon `/draft` à envoyer (`[[notes/<Brouillon>|Brouillon ...]]` + destinataire/URL directe d'envoi) sous forme `- [ ] 🚨 / ⚠️` à la fois dans `## 🚀 Quelles Sont les Prochaines Étapes ?` de la Note Maîtresse concernée (ainsi que dans `Traitement des Mails et Inbox Zero.md` s'il s'agit d'un courriel/message en attente) et dans la **task list `- [ ]` finale** affichée juste sous l'évolution du score en clôture de `/one-shot` (cf. [`one-shot/SKILL.md`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/one-shot/SKILL.md)).
+>   * **Pas de Recopie Intégrale Superflue** : Pour un fichier modifié sur disque (note Obsidian ou manuscrit `.tex`), modifier chirurgicalement **in-situ** sans recopier le texte entier dans le fil de discussion.
 > - **🌐 Interopérabilité dès la Phase de Planification (`/plan`)** :
->   Lorsqu'Henri demande de rédiger ou polir un texte avant ou pendant la formalisation d'un plan d'implémentation (`implementation_plan.md`), l'instrumentation machine de `/draft` s'exécute **immédiatement**. L'artéfact `diff_*.md` est généré dans le brain de l'agent actif et soumis à l'arbitrage d'Henri, garantissant que tout texte humain soit rigoureusement audité et validé avant l'exécution.
+>   Lorsqu'Henri demande de rédiger ou polir un texte avant ou pendant la formalisation d'un plan d'implémentation (`implementation_plan.md`), rédiger le `/draft` dans sa note cible (suivie par SlideFlow) pour arbitrage explicite d'Henri avant toute publication ou envoi.
 
 ---
 
@@ -69,67 +65,35 @@ flowchart TD
 > - **Ancrage dans les formulations d'Henri** : Toujours rester très proche des tournures clés, du vocabulaire, de l'énergie et des images choisis par Henri. Interdiction absolue de substituer un jargon générique ou corporatif ("corpo-wash") à ses mots.
 > - **Distinction Brouillon Écrit vs Transcript Oral Dicté** :
 >   * **Brouillon écrit déjà structuré** : Principe de subsidiarité chirurgicale ($\ge 90\%$ de préservation mot à mot). Si une phrase écrite est correcte, fluide et sans piège diplomatique, on ne la réécrit pas.
->   * **Transcript oral ou dictée à la volée** *(décision d'Henri, 19/10/2026)* : À l'oral, la pensée se construit en marchant et comporte naturellement des redites. L'agent **doit** supprimer sans hésiter les répétitions (ex. un même syntagme répété 3 ou 4 fois), condenser les longueurs et **réorganiser l'ordre des idées** pour regrouper logiquement les arguments en paragraphes continus percutants, tout en conservant les formulations principales d'Henri. Lors du scellement CAS (`commit_document`), la baseline `v0` scelle la version déjà condensée/structurée afin que le diff interactif `get_diff_artifact` conserve un taux de rétention $\ge 90\%$ centré sur le polissage lexical fin.
+>   * **Transcript oral ou dictée à la volée** *(décision d'Henri, 19/10/2026)* : À l'oral, la pensée se construit en marchant et comporte naturellement des redites. L'agent **doit** supprimer sans hésiter les répétitions (ex. un même syntagme répété 3 ou 4 fois), condenser les longueurs et **réorganiser l'ordre des idées** pour regrouper logiquement les arguments en paragraphes continus percutants, tout en conservant les formulations principales d'Henri (le diff SlideFlow capturé par `unread_baseline_hook.py` reflète ensuite toute retouche chirurgicale ultérieure).
 > - **Bannissement du "mieux disant" subjectif & Zéro paraphrase du message reçu** *(directive d'Henri, 29/10/2026)* : Hors élagage des répétitions orales et regroupement logique, ne jamais remplacer un mot précis d'Henri par un synonyme arbitraire. Lors de la rédaction d'une réponse à un courriel ou message, **ne jamais écrire plusieurs lignes pour répéter ou paraphraser ce qu'a dit l'interlocuteur** : chaque phrase doit apporter une information nouvelle, sans jamais se répéter.
 
 > [!CAUTION]
-> **🚫 INTERDICTION FORMELLE DE FICHIER INTERMÉDIAIRE OU DE TRANSCRIPTION SCRATCH :**
-> - Lorsque le texte source réside dans un fichier existant sur le disque (qu'il s'agisse de Markdown `.md`, de LaTeX `.tex`, de Typst `.typ`, ou de code), l'agent a l'**INTERDICTION FORMELLE ET ABSOLUE** de créer un fichier de travail intermédiaire, un brouillon scratch ou une extraction textuelle manuelle (ex: créer un `.md` temporaire pour "enlever les balises LaTeX").
-> - Les outils machine `doc-version` (`commit_document` et `get_diff_artifact`) opèrent **DIRECTEMENT ET EXCLUSIVEMENT sur le fichier source d'autorité sur le disque** (ex: `main.tex`).
-> - C'est l'artéfact de diff généré automatiquement par la machine qui expose nativement le texte final prêt à copier dans son bloc dépliant `<details><summary>📋 Texte Final Prêt à Copier</summary>`.
-> - Toute création de fichier intermédiaire constitue une falsification et une violation critique de l'exclusivité machine de `/draft`.
+> **🚫 SUIVI NATIF SLIDEFLOW (ZÉRO `doc-version` MCP — DÉSINSTALLÉ LE 28/11/2026) :**
+> - Le serveur MCP `doc-version` est définitivement désinstallé et purgé au profit du **diff natif SlideFlow (`_agents/unread_baselines.json`, capturé automatiquement par `unread_baseline_hook.py`)** et de **`latex_to_markdown.py`** pour les manuscrits `.tex` (cf. [task-tracking.md](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/rules/task-tracking.md)).
+> - **Fichier Obsidian existant (`.md`)** : éditer directement le fichier sur disque (la baseline avant retouche est capturée automatiquement dans `_agents/unread_baselines.json` pour relecture slide par slide dans SlideFlow).
+> - **Manuscrit LaTeX (`.tex`)** : éditer directement le `.tex` source sur disque, puis exécuter `latex_to_markdown.py` pour synchroniser sa note miroir Obsidian et ses diffs dans SlideFlow.
+> - **Message ou brouillon ad hoc en mémoire (courriel, Slack, Teams)** : rédiger le brouillon dans la Note Maîtresse du projet concerné (callout `> [!tip]` ou bloc `<details><summary>📋 Texte Final Prêt à Copier</summary>`) ou dans un artéfact dédié sous `<appDataDir>/brain/<conversation-id>/` sans jamais polluer `VoiceNotes/` avec des fichiers brouillons orphelins.
 
 ---
 
-## 🧭 Quel Est le Protocole d'Exécution Instrumenté par doc-version-mcp ?
+## 🧭 Quel Est le Protocole d'Exécution de `/draft` (Diff Natif SlideFlow) ?
 
-Le cycle `/draft` s'articule autour du versioning déclaratif CAS pour garantir l'intégrité de la voix d'Henri et la traçabilité intégrale des retouches :
-
-> [!IMPORTANT]
-> **Double Voie d'Exécution (MCP doc-version ou CLI doc_version_cli.py)** :
-> 1. **Voie Principale (MCP)** : Appel direct des outils `doc-version` (`commit_document`, `get_diff_artifact`).
-> 2. **Voie Robuste (CLI Local)** : Si le serveur MCP est inactif, exécuter impérativement le script Python dédié en chemin absolu adapté à la machine :
->    `& "<chemin_absolu>\code\doc-version-mcp\.venv\Scripts\python.exe" "<chemin_absolu>\VoiceNotes\_agents\scripts-for-skills\doc_version_cli.py" diff --target "<fichier>" --explanation "<motif>" --content-file "<fichier_retouche>" --brain-dir "<appDataDir>/brain/<id>" --artifact-name "<nom>.md"`
-> **INTERDICTION STRICTE DE SIMULATION** : Il est formellement interdit de créer l'artéfact à la main avec `write_to_file`.
+Le cycle `/draft` garantit l'intégrité de la voix d'Henri et la traçabilité chirurgicale des retouches :
 
 ```mermaid
 graph TD
-    S0["0. Scellement Baseline v0<br/>(commit_document mode=draft)"] --> S1["1. Audit de Surface & Balises <XXX><br/>(Orthographe, Sur-Excusite, Chevrons, Zéro Tiret Cadratin)"]
+    S0["0. Capture Baseline Automatique<br/>(unread_baseline_hook.py / latex_to_markdown.py)"] --> S1["1. Audit de Surface & Balises <XXX><br/>(Orthographe, Sur-Excusite, Chevrons, Zéro Tiret Cadratin)"]
     S1 --> S2["2. Retouche Chirurgicale Minimale<br/>(Scalpel ponctuel, Maintien >= 90-95% du texte)"]
-    S2 --> S3["3. Génération Diff Interactif & Artéfact Brain<br/>(get_diff_artifact mode=draft)"]
-    S3 --> S4["4. Restitution Exclusive par Lien Brain<br/>(Mémoire & Disque : Lien Cliquable 1ère Ligne, Zéro Copie dans le Chat)"]
+    S2 --> S3["3. Diff Natif SlideFlow ou Artéfact Brain<br/>(unread_baselines.json / Bloc Prêt à Copier)"]
+    S3 --> S4["4. Restitution par Lien Cliquable<br/>(Note Obsidian / Artéfact Brain en 1ère Ligne)"]
 ```
 
-### 🔒 0. Comment Sceller la Baseline v0 Avant Toute Intervention ?
+### 🔒 0. Comment Sanctuariser la Baseline Avant Toute Intervention ?
 
-Avant de commencer la moindre retouche, l'état initial doit être sanctuarisé dans le cache CAS via `commit_document` :
-- **Si le texte est soumis en mémoire (chat)** :
-  ```python
-  call_mcp_tool(
-      ServerName="doc-version",
-      ToolName="commit_document",
-      Arguments={
-          "target": "virtual:draft_message",
-          "content": "<texte_brut_soumis_par_henri>",
-          "message": "Baseline v0 brouillon",
-          "author": "henri",
-          "mode": "draft"
-      }
-  )
-  ```
-- **Si le texte réside dans un fichier existant sur disque** :
-  ```python
-  call_mcp_tool(
-      ServerName="doc-version",
-      ToolName="commit_document",
-      Arguments={
-          "target": "C:/Users/hjamet/Documents/.../fichier.md",
-          "message": "Baseline v0 brouillon",
-          "author": "henri",
-          "mode": "draft"
-      }
-  )
-  ```
+- **Note Obsidian (`.md`)** : aucune action manuelle requise — `unread_baseline_hook.py` enregistre automatiquement l'état initial dans `_agents/unread_baselines.json` avant le premier `edit_file`.
+- **Manuscrit LaTeX (`.tex`)** : conserver la révision Git d'origine (`--baseline-git <rev>`) puis synchroniser la note miroir Obsidian via `latex_to_markdown.py`.
+- **Brouillon ad hoc soumis en mémoire (chat)** : consigner le brouillon poli (avec bloc `<details><summary>📋 Texte Final Prêt à Copier</summary>` et tableau synthétique des retouches / balises `<XXX>`) dans un artéfact `<appDataDir>/brain/<conversation-id>/draft_<sujet>.md` ou dans la Note Maîtresse du projet concerné.
 
 ---
 
@@ -205,90 +169,20 @@ Lorsque `/draft` est sollicité pour produire, réécrire ou camoufler un passag
 
 ---
 
-### 📊 3. Comment Générer l'Artéfact de Diff et Restituer les Résultats selon la Règle d'Henri ?
+### 📊 3. Comment Restituer le Brouillon et Ses Diffs (SlideFlow & Artéfact Brain) ?
 
-> [!CAUTION]
-> **🚫 INTERDICTION FORMELLE DE FABRICATION OU RETOUCHE MANUELLE D'ARTÉFACT /DRAFT (IMMUABILITÉ STRICTE)** :
-> 1. **Zéro Fabrication Manuelle** : Il est formellement interdit à l'agent de concevoir, rédiger ou simuler artisanalement un artéfact de diff interactif `/draft` via `write_to_file`.
-> 2. **Immuabilité Machine Absolue** : Une fois généré par l'outil machine officiel (`doc-version` `get_diff_artifact` ou CLI dédiée), l'artéfact Markdown interactif (`diff_*.md`) est **STRICTEMENT IMMUABLE**. **INTERDICTION ABSOLUE de le retoucher ou modifier manuellement** (via `replace_file_content` ou `write_to_file`).
-> 3. Tout artéfact rédigé ou altéré à la main est nul, non avenu, et constitue une violation critique du protocole /draft.
-
-#### 🛠️ Génération de l'Artéfact Brain Interactif (`get_diff_artifact` — Sans Obfuscation Automatique `StealthRL`)
-L'artéfact interactif Markdown est généré via le serveur MCP `doc-version` (`run_stealth=False` par défaut suite à la décision d'Henri du 29/10/2026, l'obfuscation générique `StealthRL` dégradant la qualité rédactionnelle à Likert `2.59/5` contre `4.03/5` selon `arXiv:2602.08934`) :
-```python
-call_mcp_tool(
-    ServerName="doc-version",
-    ToolName="get_diff_artifact",
-    Arguments={
-        "target": "virtual:draft_message",  # ou chemin absolu du fichier disque
-        "content": "<texte_retouche_complet>",  # requis si virtuel
-        "diff_explanation": "Polissage chirurgical, résolution balises <XXX>, élimination sur-excusite",
-        "mode": "draft",
-        "language": "fr",  # ou "auto" pour détection automatique du Style Guard (fr_ai_patterns)
-        "brain_dir": "C:/Users/hjamet/.gemini/antigravity/brain/<conversation-id>"
-    }
-)
-```
-Cet artéfact intègre automatiquement les composantes suivantes :
-- **📕 Lien Automatique vers le PDF Compilé en En-tête** : Dès qu'un PDF compilé est associé au fichier cible (même base `<stem>.pdf`, `main.pdf`, `paper.pdf` ou document maître via `\input{...}`) ou passé via `pdf_path`, `doc-version` copie le PDF dans `brain/<conversation-id>/` et affiche automatiquement `📕 **PDF Compilé** : [<nom>.pdf](file:///...)` dans l'en-tête de l'artefact `diff_*.md` pour permettre l'ouverture directe dans le visualiseur PDF natif d'Antigravity.
-- **📋 Bloc Dépliant de Texte Final Prêt à Copier (Natif en Tête d'Artéfact)** : En mode `mode="draft"`, l'artéfact intègre nativement en tête de document (avant l'arborescence des diffs) le bloc dépliant suivant :
-  ```markdown
-  <details><summary>📋 Texte Final Prêt à Copier</summary>
-
-  ```text
-  <texte_final_poli_sans_balises>
-  ```
-  </details>
-
-  ---
-  ```
-  Ce bloc permet à Henri ou à l'agent de récupérer le texte final intégral d'un simple clic pour un copier-coller immédiat sans friction, directement depuis l'artéfact.
-- **🌳 Arborescence & Word-Diff AST Coloré** : Visualisation chirurgicale des ajouts (`<ins>`) et suppressions (`<del>`), badges pill de score Anti-IA paragraphe par paragraphe.
-- **🕒 Historique Récent & Rétention** : Tableau des 5 derniers commits CAS et audit du taux de rétention ($\ge 90\%$).
-
-#### 📋 Restitution Concrète selon le Support Source :
-
-Quelle que soit la source (mémoire ou fichier disque), la restitution dans le fil de discussion Antigravity consiste **EXCLUSIVEMENT** à partager en première ligne le **lien cliquable vers l'artéfact Brain interactif** (`virtual_draft_*.md` ou `diff_*.md`) généré par la machine (`get_diff_artifact`).
-
-> [!IMPORTANT]
-> **Pourquoi cette restitution exclusive par artéfact ?**
-> Cela permet à Henri d'inspecter le diff, de laisser des commentaires ciblés directement via l'interface d'artéfact, et de copier le texte propre depuis le bloc natif `<details><summary>📋 Texte Final Prêt à Copier</summary>`. Zéro pollution textuelle dans le fil de discussion.
-
-##### Option A — Le texte source a été soumis directement en mémoire (chat) :
-1. **Génération de l'Artéfact Brain Virtuel** : Appel de `get_diff_artifact` avec `target="virtual:draft_message"` et `content="<texte_retouche_complet>"`.
-2. **Texte Prêt à l'Emploi dans l'Artéfact** : Le texte propre, poli et exempt de balises réside dans le bloc natif dépliant `<details><summary>📋 Texte Final Prêt à Copier</summary>` situé en tête d'artéfact.
-3. **Restitution dans le Chat** : **EXCLUSIVEMENT le lien cliquable vers l'artéfact Brain interactif** (`[Artéfact Diff Interactif](file:///...)`) en première ligne. Interdiction formelle d'afficher le texte rédigé intégralement dans le fil de discussion.
-
-##### Option B — Le texte source provient d'un fichier existant sur le disque :
-1. **Édition Chirurgicale In-Situ** : Application exclusive via `replace_file_content` sur le fichier source (zéro réécriture complète).
-2. **Scellement du Commit Agent** :
-   ```python
-   call_mcp_tool(
-       ServerName="doc-version",
-       ToolName="commit_document",
-       Arguments={
-           "target": "C:/Users/hjamet/Documents/.../fichier.md",
-           "message": "Polissage chirurgical draft",
-           "author": "agent",
-           "mode": "draft"
-       }
-   )
-   ```
-3. **Restitution dans le Chat** : **EXCLUSIVEMENT LE LIEN CLIQUABLE VERS L'ARTÉFACT BRAIN** (`file:///<appDataDir>/brain/<conversation-id>/...`) en première ligne.
-   > [!CAUTION]
-   > **Zéro Copie Intégrale dans le Chat** : Interdiction formelle de recopier le fichier ou le texte dans le fil de discussion. Le lien Brain est le seul livrable interactif.
+- **Option A — Texte soumis en mémoire (courriel, Slack, Teams, message ad hoc)** : créer un artéfact `<appDataDir>/brain/<conversation-id>/draft_<sujet>.md` (ou une section dédiée dans la Note Maîtresse du projet concerné) contenant en tête le bloc prêt à copier `<details><summary>📋 Texte Final Prêt à Copier</summary>` suivi du tableau concis des retouches et résolutions de balises `<XXX>`, puis partager le lien cliquable en première ligne du chat (sans obfuscation automatique `StealthRL`, désactivée par défaut depuis le `29/10/2026`).
+- **Option B — Fichier disque existant (`.md` ou `.tex`)** : appliquer les retouches chirurgicales in-situ (`edit_file`). Pour un fichier Obsidian `.md`, le diff mot-à-mot est aussitôt consultable dans **SlideFlow** (`unread_baselines.json`) ; pour un fichier `.tex`, exécuter `latex_to_markdown.py` pour synchroniser sa note miroir Obsidian et compiler le `.pdf` associé. Restituer en première ligne le lien cliquable vers la note modifiée (et le PDF compilé le cas échéant) sans recopier le texte intégral dans le chat.
 
 ---
 
-### 🌐 4. Comment Assurer une Traduction Miroir Fidèle sans Broder ?
+### 🌐 4. Comment Assurer une Traduction Miroir Fidèle sans Broder ni Réécrire le Style d'Henri (`09/12/2026`) ?
 
-Lorsque Henri demande de traduire un texte (notamment du français vers l'anglais ou inversement), la même discipline chirurgicale s'applique :
-- **Traduction miroir mot à mot et idée par idée** : Si Henri écrit une phrase courte de 7 mots, la traduction fait une phrase courte de 7 mots.
-- **Interdiction formelle d'ajouter du liant artificiel** : Ne pas insérer de conjonctions de coordination grandiloquentes (*"Furthermore"*, *"Moreover"*, *"Nevertheless"*, *"Indeed"*).
-- **Conserver l'ADN stylistique en anglais** :
-  * Style actif, concis, direct.
-  * Utilisation naturelle des contractions idiomatiques (*"I'll"*, *"don't"*, *"we'd"*) si le contexte est informel ou collégial.
-  * Pas de formules victoriennes ni de phrases de trois lignes.
+Lorsque Henri demande de traduire un texte qu'il a rédigé (notamment du français vers l'anglais, en bloc ou progressivement commentaire par commentaire dans SlideFlow), la discipline suivante est **absolue** :
+- **Fidélité maximale phrase par phrase sans calque syntaxique fautif** : garantir une syntaxe anglaise naturelle et grammaticalement irréprochable (jamais un mot-à-mot absurde ou bancal), tout en restant **extrêmement proche des phrases exactes d'Henri** (même découpage, même enchaînement d'idées, même rythme et choix lexicaux équivalents).
+- **Zéro prise de liberté, zéro reformulation massive ni réécriture « à la manière du modèle »** : interdiction formelle d'ajouter du liant artificiel (*"Furthermore"*, *"Moreover"*, *"Nevertheless"*, *"Indeed"*), de réorganiser les idées ou de « polir » à la façon LLM, ce qui réinjecte immédiatement les biais statistiques détectés par les détecteurs d'IA.
+- **Sanctuarisation des passages déjà réécrits par Henri** : tout passage rédigé par Henri (ou marqué `% [HUMAN-AUTHORED: DO NOT REWRITE]` dans un `.tex`) est **verrouillé en style** — aucune passe ultérieure d'agent ne doit le réécrire ou le lisser sans demande explicite d'Henri.
+- **Conserver l'ADN stylistique en anglais** : style actif, concis et direct ; contractions idiomatiques (*"I'll"*, *"don't"*, *"we'd"*) en contexte informel ou collégial ; zéro formule victorienne ni phrase à rallonge.
 
 ---
 
@@ -357,22 +251,19 @@ Lorsque Henri demande de traduire un texte (notamment du français vers l'anglai
 ## 📋 Quelle Est la Checklist de Contrôle Avant Restitution ?
 
 Avant de renvoyer le résultat à Henri, l'agent audite rigoureusement sa propre production :
-- [ ] **Scellement CAS préalable** : La baseline v0 a-t-elle été scellée via `commit_document(mode="draft")` avant retouche ?
+- [ ] **Suivi Diff Natif SlideFlow** : Les modifications sur une note Obsidian ou un manuscrit LaTeX (`latex_to_markdown.py`) sont-elles bien tracées dans `_agents/unread_baselines.json` sans appel `doc-version` ?
 - [ ] **Taux de rétention $\ge 90\%$** : Au moins 90% à 95% du texte original d'Henri est-il strictement préservé mot pour mot ?
 - [ ] **Subsidiarité chirurgicale** : Aucune réécriture globale ni restructuration stylistique arbitraire n'a-t-elle été commise ?
 - [ ] **Résolution des balises <XXX>** : Toutes les balises sont-elles résolues (Cas A élégance, Cas B faits vérifiés sans invention) et tracées ?
 - [ ] **Orthographe & syntaxe** : Toutes les coquilles réelles, accords et ponctuations ont-ils été corrigés au scalpel ?
 - [ ] **Pièges diplomatiques** : La sur-excusite et la culpabilité passive ont-elles été neutralisées avec bienveillance ?
 - [ ] **Bannissement des marqueurs IA** : Les tirets cadratins (`—`) ou d'incise (`–`) et le jargon corporatif sont-ils totalement absents ?
-- [ ] **Artéfact Machine Exclusif** : L'artéfact de diff interactif a-t-il été compilé **exclusivement par l'outil d'instrumentation machine** (zéro rédaction manuelle) ?
 - [ ] **Règle de restitution d'Henri respectée** :
-  * Quelle que soit la source (mémoire ou fichier disque) ➔ Restitution dans le chat EXCLUSIVEMENT par le lien cliquable vers l'artéfact Brain interactif en première ligne (`virtual_draft_*.md` ou `diff_*.md`).
-  * Zéro copie intégrale de texte dans le fil de discussion (le texte propre est copiable directement depuis le bloc `<details><summary>📋 Texte Final Prêt à Copier</summary>` de l'artéfact).
-  * Si fichier disque ➔ Modification in-situ via `replace_file_content` en complément de l'artéfact.
+  * Lien cliquable en première ligne vers la note Obsidian modifiée (ou l'artéfact `brain/` pour un message ad hoc), avec bloc `<details><summary>📋 Texte Final Prêt à Copier</summary>` et zéro copie intégrale polluant le chat.
 - [ ] **En cas de traduction** : Est-elle rigoureusement miroir sans extrapolation ni connecteurs boursouflés ?
 
 ---
 
 ## 📁 Spécificités issues des règles générales (Coffre Obsidian)
 
-- **Sanctuarisation du Coffre & Brouillons Éphémères (`_agents/project_diffs/🤖 <Sujet>.md` avec TTL 14j)** : INTERDICTION FORMELLE ET ABSOLUE de créer des fichiers de messages, brouillons de courriels (`Reponse_Slack_*.md`, `Email_*.md`, `Message_*.md`, etc.) ou textes préparatoires à la racine ou dans `notes/` du coffre `VoiceNotes/` (sauf demande expresse d'Henri). Toute préparation, polissage ou rédaction de message/courriel relève obligatoirement du skill `/draft` (`virtual:<Sujet>`) et réside exclusivement dans `c:\Users\hjamet\Documents\VoiceNotes\_agents\project_diffs\🤖 <Sujet>.md` (synchronisé entre PC par Obsidian Sync et purgé automatiquement après 14 jours d'inactivité par `prune_commits`).
+- **Sanctuarisation du Coffre & Zéro Fichier Brouillon Orphelin** : INTERDICTION FORMELLE ET ABSOLUE de créer des fichiers éphémères (`Reponse_Slack_*.md`, `Email_*.md`, `Message_*.md`) à la racine ou dans `notes/` du coffre `VoiceNotes/` (sauf demande expresse d'Henri). Tout brouillon de message vit soit dans un artéfact `<appDataDir>/brain/<conversation-id>/draft_*.md`, soit dans une section dédiée de la Note Maîtresse du projet concerné (suivie nativement par SlideFlow).
