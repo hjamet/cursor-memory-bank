@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-slideflow_watcher_cli.py (v2.29.2) — Agnostic CLI for managing SlideFlow
+slideflow_watcher_cli.py (v2.30.0) — Agnostic CLI for managing SlideFlow
 script wake-up watchers in `<vault>/_agents/slideflow_watchers.json`.
 
 Invariants:
@@ -15,11 +15,18 @@ Invariants:
   protocol with SlideFlow (`atomicJsonStore.ts`).
 - Embeds script source directly inside `_agents/slideflow_watchers.json` by default so Obsidian Sync
   propagates script updates across all PCs automatically (when "Sync all other types" is enabled).
-- Preserves `activeRun` when an active agent updates/improves its own watcher before finishing.
-- ANTI-FALSE-WAKEUP RULE: if an agent is woken up when there is nothing to do, it MUST diagnose
-  the root cause (via `get <key>` + trigger output), fix the watcher script/thresholds/state/host
-  filter/safety horizon via `upsert` (or `pause`/`remove`), and verify the fixed script exits 0
-  locally so the false wake-up cannot recur.
+- Preserves `activeRun` and `conversationsByHost` when an active agent updates/improves its own
+  watcher before finishing.
+- SAME-CONVERSATION REUSE (DEFAULT ON): SlideFlow automatically resumes each watcher's existing
+  conversation on the same PC (when idle, unarchived, same project & model) and rotates to a fresh
+  conversation only when too long (> 80 LLM turns per `token_telemetry_cli.py` or >= 2 Antigravity
+  compactions). Optional override via `--reuse-conversation false` or frontmatter
+  `reuse_conversation: false`, and `--reset-conversation` to force a fresh thread next wake.
+- ANTI-FALSE-WAKEUP RULE (NUANCED): if an agent is woken up when there is nothing to do, it MUST
+  inspect `get <key>` + trigger output to distinguish (a) a genuine false positive or logic bug
+  (fix via `upsert` / `pause` / `remove` and verify exit 0 locally) from (b) a healthy script
+  (normal anti-silence `safety_timeout` or legitimate event already resolved in the meantime — do
+  NOT modify a healthy script and NEVER over-filter or swallow real Fail-Fast errors).
 - Fail-Fast: invalid arguments, invalid frontmatter, missing script files, corrupted JSON, or lock
   timeouts always exit != 0.
 """
@@ -40,7 +47,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.29.2"
+VERSION = "2.30.0"
 LOCK_NAME = "slideflow_watchers.lock"
 WATCHERS_REL_PATH = Path("_agents") / "slideflow_watchers.json"
 VALID_RUNTIMES = ("python", "node", "powershell", "bash")
@@ -73,6 +80,11 @@ FRONTMATTER_EXCLUDE_HOST_KEYS = {
     "skip_host",
     "slideflow_exclude_hosts",
     "slideflow_exclude_host",
+}
+FRONTMATTER_REUSE_CONV_KEYS = {
+    "reuse_conversation",
+    "reuse_conv",
+    "slideflow_reuse_conversation",
 }
 
 
@@ -129,6 +141,7 @@ def parse_script_frontmatter(script_content: str, current_host: str | None = Non
         "hasInterval": False,
         "targetHosts": None,
         "excludeHosts": None,
+        "reuseConversation": None,
     }
     if not script_content or not script_content.strip():
         return res
@@ -167,6 +180,19 @@ def parse_script_frontmatter(script_content: str, current_host: str | None = Non
             else:
                 active_list_key = None
                 res["excludeHosts"] = normalize_host_list([val], current_host)
+        elif key in FRONTMATTER_REUSE_CONV_KEYS:
+            active_list_key = None
+            val_low = val.strip().strip('"').strip("'").strip().lower()
+            if val_low in ("", "default", "auto"):
+                res["reuseConversation"] = None
+            elif val_low in ("1", "true", "yes", "on"):
+                res["reuseConversation"] = True
+            elif val_low in ("0", "false", "no", "off"):
+                res["reuseConversation"] = False
+            else:
+                raise ValueError(
+                    f"Frontmatter ({raw_key}): invalid boolean '{val}' (expected true/false)."
+                )
         else:
             active_list_key = None
 
@@ -277,6 +303,10 @@ def parse_script_frontmatter(script_content: str, current_host: str | None = Non
         m_exc = re.match(r"^@?slideflow[-_ ]?exclude[-_ ]?hosts?\s*[:=]\s*(.+)$", cleaned, re.IGNORECASE)
         if m_exc:
             _apply("exclude_hosts", m_exc.group(1))
+            continue
+        m_reuse = re.match(r"^@?slideflow[-_ ]?reuse[-_ ]?conv(?:ersation)?\s*[:=]\s*(.+)$", cleaned, re.IGNORECASE)
+        if m_reuse:
+            _apply("reuse_conversation", m_reuse.group(1))
             continue
         m_cmp = re.match(r"^@?slideflow\s*:\s*(.+)$", cleaned, re.IGNORECASE)
         if m_cmp:
@@ -646,6 +676,19 @@ def cmd_upsert(args: argparse.Namespace, vault: Path) -> None:
         elif "excludeHosts" not in entry:
             entry["excludeHosts"] = []
 
+        # Same-conversation reuse preference (default True unless overridden by CLI or frontmatter)
+        if args.reuse_conversation is not None:
+            entry["reuseConversation"] = bool(args.reuse_conversation)
+        elif parsed_frontmatter is not None and parsed_frontmatter["reuseConversation"] is not None:
+            entry["reuseConversation"] = bool(parsed_frontmatter["reuseConversation"])
+
+        if args.reset_conversation:
+            by_host = entry.get("conversationsByHost")
+            if isinstance(by_host, dict):
+                by_host.pop(host, None)
+                entry["conversationsByHost"] = by_host
+            entry["lastConversationRotatedReason"] = "réinitialisé manuellement (--reset-conversation)"
+
         if args.timeout_sec is not None:
             if args.timeout_sec < 5 or args.timeout_sec > 600:
                 raise ValueError("--timeout-sec must be between 5 and 600.")
@@ -717,6 +760,7 @@ def cmd_list(args: argparse.Namespace, vault: Path) -> None:
     if not watchers:
         print("No SlideFlow script watchers registered.")
         return
+    current_host = socket.gethostname()
     for key, w in watchers.items():
         state = "ENABLED" if w.get("enabled", True) else "PAUSED"
         run = w.get("activeRun")
@@ -729,9 +773,19 @@ def cmd_list(args: argparse.Namespace, vault: Path) -> None:
         if w.get("excludeHosts"):
             hosts_parts.append("exclude=" + ",".join(w["excludeHosts"]))
         hosts_txt = f" | hosts={';'.join(hosts_parts)}" if hosts_parts else ""
+        by_host = w.get("conversationsByHost") if isinstance(w.get("conversationsByHost"), dict) else {}
+        host_conv = by_host.get(current_host) if isinstance(by_host.get(current_host), dict) else None
+        if w.get("reuseConversation") is False:
+            conv_txt = " | reuse=off"
+        elif host_conv and host_conv.get("conversationId"):
+            cid_short = str(host_conv["conversationId"])[:8]
+            w_cnt = int(host_conv.get("wakeCount") or 1)
+            conv_txt = f" | conv={cid_short}(#{w_cnt})"
+        else:
+            conv_txt = ""
         print(
             f"- {key} [{state}] ({w.get('label', key)}) | runtime={w.get('runtime')} | "
-            f"interval={iv_txt}{hosts_txt} | lastExit={w.get('lastCheckExitCode')} | safety={w.get('safetyWakeAt')}{run_txt}"
+            f"interval={iv_txt}{hosts_txt}{conv_txt} | lastExit={w.get('lastCheckExitCode')} | safety={w.get('safetyWakeAt')}{run_txt}"
         )
 
 
@@ -829,6 +883,17 @@ def main() -> int:
         help="Skip watcher on specific PC hostname/username (repeatable; use 'self' for this PC to target the OTHER PC; 'none' clears).",
     )
     p_up.add_argument("--model", default=None, help="Optional Antigravity model override")
+    p_up.add_argument(
+        "--reuse-conversation",
+        type=parse_bool,
+        default=None,
+        help="Reuse the same conversation on this PC by default (true/false; default true, auto-rotates when too long).",
+    )
+    p_up.add_argument(
+        "--reset-conversation",
+        action="store_true",
+        help="Clear the saved conversation ID for this PC so the next wake starts a fresh thread.",
+    )
     p_up.add_argument("--timeout-sec", type=int, default=None, help="Script execution timeout in seconds (5-600)")
     p_up.add_argument("--enabled", type=parse_bool, default=None, help="Enable or pause watcher (true/false)")
 
