@@ -7,7 +7,7 @@ aliases:
 # 🌙 Skill Dream — Consolidation Mémorielle, Veille & Introspection Méta-Cognitive
 
 > [!TIP]
-> **Pipeline Modulaire par Sources, Projets & Introspection Système** : Balayage structuré de 5 sources complémentaires (Emails Spark, Slack, Coffre Obsidian & Voicenotes, Fichiers/Code, et **Introspection Méta-Cognitive des Conversations & de `_agents/`**), réconciliation des Notes Maîtresses des projets impactés, audit global de portefeuille (`0 unreviewed`, `set-score`), polissage mémoriel (`memoire_principale.md`), amélioration continue des règles/skills et mise à jour de la Note Maîtresse de Dream (`Home.md`). *(Le dossier Google Drive `Dream_Inbox` n'est plus géré par `/dream` : son ingestion et son routage sont entièrement automatisés par le Watcher intégré de SlideFlow.)*
+> **Pipeline Modulaire par Sources, Projets & Introspection Système** : Déclenché automatiquement une fois par jour par le **watcher SlideFlow `dream`** (`12h30 Europe/Zurich`, dédupliqué multi-PC via `morning_sync_state.json`, remplaçant l'ancienne automation cron `daily-dream` depuis le `09/12/2026`). Balayage structuré de 5 sources complémentaires (Emails Spark, Slack, Coffre Obsidian & Voicenotes, Fichiers/Code, et **Introspection Méta-Cognitive des Conversations & de `_agents/`**), réconciliation des Notes Maîtresses des projets impactés, audit global de portefeuille (`0 unreviewed`, `set-score`), polissage mémoriel (`memoire_principale.md`), amélioration continue des règles/skills et mise à jour de la Note Maîtresse de Dream (`Home.md`). *(Tant `Dream_Inbox` que `Left to Solve` sont gérés hors `/dream` par SlideFlow.)*
 > **Règles transversales** : Ce skill applique [coffre-obsidian.md](file:///c:/Users/Jamet/Documents/VoiceNotes/_agents/rules/coffre-obsidian.md), [task-tracking.md](file:///c:/Users/Jamet/Documents/VoiceNotes/_agents/rules/task-tracking.md) et [zero-trust.md](file:///c:/Users/Jamet/Documents/VoiceNotes/_agents/rules/zero-trust.md).
 
 ---
@@ -39,7 +39,7 @@ Le skill **Dream** (en référence au processus biologique de consolidation noct
 
 | Catégorie | Règle | Exemples Concrets |
 | :--- | :--- | :--- |
-| **🚫 Blacklist (Ignorer)** | Newsletters, marketing, notifications automatisées de plateformes tierces, alertes OAuth de routine, reçus de transport quotidiens, rapports bancaires automatisés | Promotions SaaS, annonces de modèles (Regolo, OpenAI, Anthropic, AWS, Vercel, GitHub hors alerte sécurité vitale ou facture en échec), reçus CFF quotidiens |
+| **🚫 Blacklist (Ignorer)** | Newsletters, marketing, notifications automatisées de plateformes tierces (y compris **notifications e-mail Microsoft Teams UNIL** — Henri consulte directement ses notifications dans Teams, *règle du 09/12/2026*), alertes OAuth de routine, reçus de transport quotidiens, rapports bancaires automatisés | Promotions SaaS, annonces de modèles (Regolo, OpenAI, Anthropic, AWS, Vercel, GitHub hors alerte sécurité vitale ou facture en échec), notifications e-mail Teams UNIL, reçus CFF quotidiens |
 | **✅ Whitelist (Traiter)** | Personnes physiques identifiées, **auto-envois d'Henri à lui-même (`from:henri.* to:henri.*`, toujours lire intégralement les questions/notes ajoutées au-dessus d'un `Fwd:` et les pièces jointes)**, administrations officielles personnalisées, décisions éditoriales formelles | **Auto-envois Henri** (`henri.jamet.ch@gmail.com`, `henri.jamet@unil.ch`, `lopilopilo24@gmail.com`, `henri_jamet@yahoo.fr`) · **UNIL/HEC/EPFL** (Prof. Yash Raj Shrestha, Prof. Michalis Vlachos, Prof. Pamela Delgado, Yuanjun Feng, Leping Li, Johannes David, Elyes Benchaabane, Amir Bashardoust) · **Étudiants/TAs** (Vânia Pereira, Melvyn Huynh, Guillaume Grand, Gizay Ceylan, Ismael Ouarit Martínez, étudiants AIB) · **Admin & Conférences** (SPoMi, RH UNIL, Décanat HEC, SEPASE, DGFiP, Notaire, TheWebConf/WWW, OpenReview, DMKD, AAAI, ECIR, MSR, FAccT, AAMAS) · **Famille & Proches** (Frédéric, Élisabeth, Joséphine, Marguerite, Hortense, Julien, Annabelle) |
 
 ---
@@ -117,7 +117,7 @@ Balayer méthodiquement les 5 sources :
 - Évaluer la marge calendaire réelle (buffer 20–30 %) de tous les projets prioritaires et ajuster les scores via `set-score "<Projet>" <score>`.
 
 ### Étape 5 : Polissage de `memoire_principale.md`, Gouvernance `_agents/` & `dream_report.md`
-1. **Horodatage** : mettre à jour `_agents/memory/morning_sync_state.json` au timestamp ISO 8601 courant.
+1. **Horodatage & Rafraîchissement du Watcher SlideFlow `dream`** : mettre à jour `_agents/memory/morning_sync_state.json` au timestamp ISO 8601 courant (ce qui remet aussitôt le watcher `dream` à `exit 0` sur tous les PC après Obsidian Sync), puis rafraîchir le garde-fou anti-silence (`python "_agents/scripts-for-skills/slideflow_watcher_cli.py" upsert --key dream --safety-hours 48`, sans modifier l'intervalle par défaut `15 min` et sans jamais appeler `project_memory_cli.py feedback`).
 2. **Polissage de `_agents/memory/memoire_principale.md`** :
    - Maintenir une note propre, sans redondance avec `_agents/rules/`, sans échéances passées dans la table des deadlines imminentes, et reflétant fidèlement les derniers avancements et priorités.
 3. **Amélioration directe des `.md` de `_agents/`** : appliquer directement toute amélioration identifiée sur les règles (`_agents/rules/*.md`) ou les skills (`_agents/skills/*/SKILL.md`).
