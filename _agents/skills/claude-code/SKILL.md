@@ -61,3 +61,28 @@ python "$env:USERPROFILE\Documents\VoiceNotes\_agents\scripts-for-skills\claude_
 - `--resume <session_id>` : poursuivre un échange multi-tours avec la même instance
 - `--add-dir <chemin>` (répétable) : autoriser un répertoire supplémentaire
 - `--no-contract` : ne pas ajouter de consigne de format d'artefact additionnelle
+
+## 🔐 Auto-reconnexion OAuth autonome de Claude Code via MCP Playwright
+
+Lorsque `claude auth status` renvoie `"loggedIn": false` ou que `claude_subagent.py` signale `not_logged_in` / `auth_error` (`Session Claude Code expirée` / `refresh token révoqué/invalide`), **ne JAMAIS solliciter Henri pour lancer `claude auth login` manuellement tant que sa session `claude.ai` (`henri.jamet@unil.ch`, organisation *DeSI - HEC*) est active dans Chrome** : l'agent DOIT se reconnecter en totale autonomie, sans voler le focus (`web-playwright.md`) :
+
+1. **Lancer `claude auth login` en arrière-plan sans popup Chrome** (`WaitMsBeforeAsync: 5000`, `NotificationTimeoutSeconds: 120`) en injectant le shim `_agents/scripts-for-skills/claude_oauth_capture_browser.cmd` dans `$env:BROWSER`. Contrairement à l'URL imprimée sur `stdout` (`redirect_uri=https://platform.claude.com/oauth/code/callback`, flux copier-coller manuel), la variable `BROWSER` intercepte nativement l'appel de `claude.exe` avant `rundll32 url,OpenURL` (zéro popup, zéro vol de focus) et capture l'**URL OAuth automatique de callback local** (`https://claude.com/cai/oauth/authorize?...&redirect_uri=http%3A%2F%2Flocalhost%3A<PORT>%2Fcallback...`) :
+   ```powershell
+   $urlFile = "$env:TEMP\claude_oauth_url.txt"
+   Remove-Item -LiteralPath $urlFile -ErrorAction SilentlyContinue
+   $env:CLAUDE_OAUTH_URL_FILE = $urlFile
+   $env:BROWSER = "$HOME\Documents\VoiceNotes\_agents\scripts-for-skills\claude_oauth_capture_browser.cmd"
+   & "$env:USERPROFILE\.local\bin\claude.exe" auth login --email henri.jamet@unil.ch
+   ```
+   Lire ensuite l'URL exacte capturée dans `$env:TEMP\claude_oauth_url.txt` (`Get-Content -Raw "$env:TEMP\claude_oauth_url.txt"`).
+2. **Approuver en onglet furtif MCP Playwright (`web-playwright.md`, zéro `select` / `bringToFront`)** :
+   - Vérifier `browser_tabs(action="list")`. Si `0` est `about:blank`, naviguer dedans via `browser_navigate` ; sinon ouvrir un nouvel onglet d'arrière-plan via `browser_tabs(action="new", url="<CAPTURED_URL>")` sans toucher aux onglets personnels d'Henri.
+   - Inspecter l'onglet en arrière-plan via `browser_run_code_unsafe` (`const target = page.context().pages().find(p => p.url().includes('claude.'))`) :
+     - **Cas nominal (`claude.ai` connecté, cookie `sessionKey` actif ➔ `/oauth/authorize`)** : cliquer sur le bouton **`Authorize` / `Autoriser`** (`target.getByRole('button', { name: /^(Authorize|Autoriser)$/i }).click()`), attendre la redirection via `http://localhost:<PORT>/callback` (qui enchaîne vers `platform.claude.com/oauth/code/success?app=claude-code`), puis **fermer immédiatement l'onglet (`await target.close()`)** et supprimer `$env:TEMP\claude_oauth_url.txt`. `claude auth login` échange automatiquement le code PKCE, écrit `~/.claude/.credentials.json`, imprime `Login successful.` et termine avec `exit 0`.
+     - **Garde-fou déconnexion / CAPTCHA (`Fail-Fast`, zéro contournement)** : si l'onglet redirige vers `claude.ai/login` (`sessionKey` absent dans Chrome), **ne JAMAIS tenter de résoudre ni contourner un défi hCaptcha / anti-bot** (sur une session `claude.ai` déconnectée, *Continuer avec Google* déclenche un hCaptcha visuel). Fermer aussitôt l'onglet Playwright, tuer la tâche `claude auth login` (`manage_task kill`), supprimer `$env:TEMP\claude_oauth_url.txt` et inviter Henri une unique fois (via `ask_question` en session navigateur interactive ou en tâche `🚨` en `/one-shot`) à se reconnecter à `https://claude.ai` (`henri.jamet@unil.ch`, *DeSI - HEC*) dans Chrome afin que les reconnexions suivantes passent sans CAPTCHA. *(Entre-temps, `claude_subagent.py --backend auto` bascule automatiquement sur `Antigravity Claude` `agy.exe`.)*
+3. **Vérifier l'authentification et les deux quotas** :
+   ```powershell
+   claude auth status
+   python "$env:USERPROFILE\Documents\VoiceNotes\_agents\scripts-for-skills\claude_subagent.py" --quota-only
+   ```
+   Attendu : `"loggedIn": true` dans `claude auth status`, et lignes `QUOTA_CLAUDE_CODE_5H` / `QUOTA_CLAUDE_CODE_7D` sans erreur.
