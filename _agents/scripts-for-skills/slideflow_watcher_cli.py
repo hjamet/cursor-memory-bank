@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-slideflow_watcher_cli.py (v2.29.0) — Agnostic CLI for managing SlideFlow
+slideflow_watcher_cli.py (v2.29.2) — Agnostic CLI for managing SlideFlow
 script wake-up watchers in `<vault>/_agents/slideflow_watchers.json`.
 
 Invariants:
@@ -16,6 +16,10 @@ Invariants:
 - Embeds script source directly inside `_agents/slideflow_watchers.json` by default so Obsidian Sync
   propagates script updates across all PCs automatically (when "Sync all other types" is enabled).
 - Preserves `activeRun` when an active agent updates/improves its own watcher before finishing.
+- ANTI-FALSE-WAKEUP RULE: if an agent is woken up when there is nothing to do, it MUST diagnose
+  the root cause (via `get <key>` + trigger output), fix the watcher script/thresholds/state/host
+  filter/safety horizon via `upsert` (or `pause`/`remove`), and verify the fixed script exits 0
+  locally so the false wake-up cannot recur.
 - Fail-Fast: invalid arguments, invalid frontmatter, missing script files, corrupted JSON, or lock
   timeouts always exit != 0.
 """
@@ -36,7 +40,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.29.0"
+VERSION = "2.29.2"
 LOCK_NAME = "slideflow_watchers.lock"
 WATCHERS_REL_PATH = Path("_agents") / "slideflow_watchers.json"
 VALID_RUNTIMES = ("python", "node", "powershell", "bash")
