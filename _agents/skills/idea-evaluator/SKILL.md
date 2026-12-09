@@ -11,7 +11,8 @@ aliases:
 # ⚖️ Skill Idea Evaluator — Audit Critique Novelty, Soundness & Faisabilité (`<= 6 mois`) Avant Lancement
 
 > [!IMPORTANT]
-> **Rôle Canonique dans le Cycle de Recherche (4 Skills Orthogonaux)** :
+> **Rôle Canonique dans le Cycle de Recherche (5 Skills Orthogonaux)** :
+> 0. [`sota-ideation`](../sota-ideation/SKILL.md) *(EXPLORATION SOTA)* : veille hebdomadaire ou ciblée sur des conférences de haut niveau, lecture critique d'articles récents, mini-reproduction gratuite si faisable et présentation propre du problème sans spoiler pour nourrir l'intuition d'Henri.
 > 1. **`idea-evaluator` (AMONT — Go / No-Go)** : évalue une idée brute ou un synopsis **1 page recto-verso** *avant* d'investir des mois, afin d'éliminer les projets à faible nouveauté ou non publiables en `<= 6 mois`.
 > 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION)* : expérimentation itérative *ceteris paribus* & Rasoir d'Ockham.
 > 3. [`scientific-writing`](../scientific-writing/SKILL.md) *(RÉDACTION)* : prose senior, chiffres en tableaux, *Limitations* concises, *Related Work* affirmé.
