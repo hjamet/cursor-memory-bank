@@ -73,7 +73,7 @@ Ce document ancre l'évaluation du skill `idea-evaluator` sur la littérature em
 4. **Attaque Confound / Limite** : *« Failure modes, biases, or limitations of [Core Assumption] in [Domain] »*
 
 ### B. Modes d'Accès à Consensus (par ordre de préférence)
-1. **MCP / API Consensus (si installé)** : `https://mcp.consensus.app/mcp` ou `GET https://api.consensus.app/v1/search` (`year_min=2023`, `domain=cs`) / `POST /v1/threads`.
+1. **MCP Consensus (`mcp-cli`, serveur `consensus` $\to$ `https://mcp.consensus.app/mcp`)** : si le jeton OAuth `mcp-remote-v1` est absent/expiré, exécuter la reconnexion OAuth furtive autonome via MCP Playwright documentée dans [`../../mcp-manager/SKILL.md`](../../mcp-manager/SKILL.md) sans solliciter Henri (ou API REST `GET https://api.consensus.app/v1/search` / `POST /v1/threads`).
 2. **Navigateur Furtif via MCP Playwright (`web-playwright.md`)** : ouvrir `https://consensus.app/` dans l'onglet d'arrière-plan (`--no-tab-group --background`, zéro vol de focus, fermer l'onglet à la fin), exécuter `Pro Search` (ou `Deep Search` pour un Go/No-Go majeur de thèse) et extraire les titres, années, venues, DOIs et conclusions clés.
 3. **Export Consensus fourni par Henri** : lire directement le rapport Markdown Consensus si Henri l'a déjà généré dans `notes/`.
 

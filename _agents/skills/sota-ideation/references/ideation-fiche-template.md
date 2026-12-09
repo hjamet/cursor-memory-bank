@@ -6,21 +6,30 @@ Ce référentiel complète [`SKILL.md`](../SKILL.md) avec : (1) le gabarit exact
 
 ---
 
-## 1. Sources Programmées Gratuites pour Explorer les Actes Récents (`2025–2026+`)
+## 1. Sources Programmées pour Explorer les Actes Récents (`2025–2026+`) — MCP Consensus & APIs Académiques en Ligne (❌ Zéro RAG Local)
 
-1. **OpenReview API v2** (`ICLR`, `NeurIPS`, `ICML`, `WWW`, `ACL ARR`, `FAccT`, `ECML PKDD` selon éditions) :
-   - Recherche par mots-clés : `https://api2.openreview.net/notes/search?query=<mots-cles>&limit=20`
-   - Inspection des papiers acceptés + **reviews publiques** (mine d'or pour repérer les faiblesses non résolues même dans des papiers acceptés !) : `https://api2.openreview.net/notes?forum=<forum_id>`
-2. **OpenAlex API** (toutes conférences ACM/IEEE/Springer/ACL, sans clé) :
+1. **MCP Consensus (`mcp-cli`, serveur `consensus` $\to$ `https://mcp.consensus.app/mcp`) — SOURCE PRIORITAIRE (Phase 2, Phase 3 & Mode 2)** :
+   - Déclaré dans `$HOME\.config\mcp\mcp_servers.json` (cf. [`../../mcp-manager/SKILL.md`](../../mcp-manager/SKILL.md)).
+   - **Usages intensifs attendus** : (a) poser des **questions générales de littérature** pour cartographier rapidement un consensus ou un manque ; (b) **rechercher les articles les plus pertinents** sur une conférence/thème et extraire titres, années, DOIs et liens ; (c) **contrôle anti-redondance** (Phase 3 / Mode 2) ; puis **télécharger le PDF complet** des papiers retenus et le lire en détail dans `<appDataDir>/brain/<id>/scratch/`.
+   - **Invocation `mcp-cli` (PowerShell 5.1 — JSON toujours pipé via `stdin`)** :
+     ```powershell
+     $env:MCP_CONFIG_PATH = "$HOME\.config\mcp\mcp_servers.json"
+     Get-ChildItem "$HOME\.mcp-auth\mcp-remote-v1\*_tokens.json" -ErrorAction SilentlyContinue
+     mcp-cli info consensus
+     '{"query": "votre requete scientifique", "year_min": 2024}' | mcp-cli call consensus search
+     ```
+   - **Auto-reconnexion OAuth autonome via MCP Playwright (`Fail-Fast`)** : si aucun `*_tokens.json` valide n'est présent dans `$HOME\.mcp-auth\mcp-remote-v1\` (ou sur erreur `401`), **ne pas solliciter Henri** : lancer immédiatement la reconnexion OAuth furtive documentée dans [`../../mcp-manager/SKILL.md`](../../mcp-manager/SKILL.md) (`NODE_OPTIONS=--require=$HOME\Documents\VoiceNotes\_agents\scripts-for-skills\mcp_remote_no_browser.cjs` + `npx.cmd -y -p mcp-remote mcp-remote-client https://mcp.consensus.app/mcp --auth-timeout 180` en arrière-plan ➔ clic `Connect` dans un onglet furtif MCP Playwright ➔ attente callback `127.0.0.1` ➔ fermeture de l'onglet). Ne basculer sur repli `https://consensus.app/` + signalement explicite que si la session navigateur d'Henri est déconnectée.
+2. **OpenReview API v2 — Balayage Direct d'Actes Acceptés en Top Venues (zéro index RAG local)** (`NeurIPS`, `ICLR`, `ICML`, `WWW`, `ACL ARR`, `FAccT`, `ECML PKDD` selon éditions) :
+   - Recherche large par mots-clés sur papiers acceptés/primés : `https://api2.openreview.net/notes/search?query=<mots-cles>&limit=20`
+   - Inspection des papiers acceptés + **reviews publiques** (mine d'or pour repérer les faiblesses non résolues même dans des papiers acceptés et les motifs de `Novelty >= 3` !) : `https://api2.openreview.net/notes?forum=<forum_id>`
+3. **OpenAlex API** (toutes conférences ACM/IEEE/Springer/ACL, sans clé) :
    - `https://api.openalex.org/works?search=<mots-cles>&filter=from_publication_date:2025-01-01&sort=cited_by_count:desc&per-page=20`
-3. **arXiv API & arXiv HTML** (lecture intégrale rapide + liens GitHub officiels) :
+4. **arXiv API & arXiv HTML** (téléchargement PDF + lecture intégrale rapide + liens GitHub officiels) :
    - `https://export.arxiv.org/api/query?search_query=all:<mots-cles>&sortBy=submittedDate&sortOrder=descending&max_results=15`
    - Texte complet lisible sans OCR via `https://arxiv.org/html/<id>` ou PDF via `https://arxiv.org/pdf/<id>.pdf` (téléchargé dans `<appDataDir>/brain/<id>/scratch/`).
-4. **DBLP / ACL Anthology / Sites Officiels & Portail ICORE** :
+5. **DBLP / ACL Anthology / Sites Officiels & Portail ICORE** :
    - Vérification de rang CORE : `https://portal.core.edu.au/conf-ranks/`
    - Deadlines, lieux (`🚆 < 24h` depuis Lausanne vs hybride vs `✈️`) et appels à papiers actuels : `search_web` sur le site officiel de l'édition en cours.
-5. **Consensus** (`https://consensus.app/`) :
-   - Contrôle rapide anti-redondance (Phase 3) pour vérifier qu'une faille repérée n'a pas déjà été résolue proprement.
 
 ---
 
@@ -72,7 +81,7 @@ Source : <URL complète de l'article + URL officielle de la conférence>
 Expliquer le point qui coince de manière **très simple, concrète et auto-suffisante** en 1 à 2 paragraphes courts (et, si cela éclaire immédiatement le mécanisme, un schéma Mermaid minimal `flowchart LR` ou un exemple concret chiffré). Distinguer clairement :
 - **Ce que l'article suppose ou affirme** (ancré mot pour mot sur `[§x]`, `[Table y]`, `[Eq. z]`).
 - **Où cela casse, biaisé ou devient fragile** (limitation explicite des auteurs ou faille cachée repérée façon reviewer), et pourquoi un correctif cosmétique ne suffit pas.
-- **Vérification anti-doublon** : `1` phrase confirmant après fouille récente (`2025–2026+`) si ce verrou reste réellement ouvert.
+- **Vérification anti-doublon (MCP Consensus + actes `2025–2026+`)** : `1` phrase confirmant après fouille récente si ce verrou reste réellement ouvert (en précisant le statut d'accès MCP Consensus si OAuth requis).
 
 Source : <URL article (`[§x]`, `[Table y]`)>
 > « <Citation exacte verbatim d'un court extrait clé de l'article ou d'une limitation officielle> »
@@ -94,7 +103,7 @@ Source : `<commande exacte exécutée et sortie brute clé ou URL du dépôt off
 ## 🧠 Quelles Questions d'Amorce Pourraient Guider Ta Propre Intuition ?
 
 - <Question ouverte 1 centrée sur la cause racine du problème — sans souffler la réponse>
-- <Question ouverte 2 centrée sur un protocole expérimental, une métrique ou une étude humaine possible>
+- <Question ouverte 2 centrée sur un protocole expérimental, une métrique ou (uniquement si le sujet l'exige — arbitrage Yash `09/12/2026`) une étude humaine possible>
 - <Question ouverte 3 centrée sur l'angle qui rendrait une solution difficile à répliquer en un week-end (`Novelty >= 3`)>
 
 ---
@@ -109,9 +118,9 @@ Source : `<commande exacte exécutée et sortie brute clé ou URL du dépôt off
 - **Barrière à l'entrée & Fit conférence** : <Pourquoi ce n'est pas un simple « X + Y » et pourquoi cela vise `Novelty >= 3` / `Soundness >= 3` en `<= 6 mois`>.
 - **Risque principal (*Ideation-Execution Gap*)** : <Hypothèse la plus risquée à tester en premier sur un Spike MVP>.
 
-### Piste 2 (optionnelle) — <Angle alternatif (ex. diagnostic formel, étude humaine, benchmark contrôlé)> ?
+### Piste 2 (optionnelle) — <Angle alternatif (ex. diagnostic formel, benchmark contrôlé, ou étude humaine si pertinent)> ?
 - **Intuition centrale (1 phrase)** : <...>.
-- **Suite proposée si tu veux creuser** : commenter cette fiche dans SlideFlow pour en discuter ensemble, puis passer l'idée retenue au crible de `/idea-evaluator` (synopsis 1 page recto-verso + Consensus + second avis aveugle Claude Opus) avant tout premier PoC.
+- **Suite proposée si tu veux creuser** : commenter cette fiche dans SlideFlow pour obtenir un avis critique sans complaisance, concevoir un PoC très rapide (exécuté uniquement après ton accord) puis passer l'idée retenue au crible de `/idea-evaluator` (synopsis 1 page recto-verso + MCP Consensus + second avis aveugle Claude Opus).
 
 </details>
 ```

@@ -109,9 +109,9 @@ Pour réduire le bruit et protéger le contexte LLM, `mcp-cli` permet de restrei
    ```
 
 4. **Appeler un outil (`call`)**
-   ```bash
-   # Transmission directe des arguments JSON sous forme de chaîne
-   mcp-cli call <server_name> <tool_name> '{"path": "C:\\Users\\hjamet\\Documents\\example.txt"}'
+   ```powershell
+   # Recommandé sous Windows PowerShell 5.1 : pipe stdin (évite la suppression des guillemets doubles JSON par mcp-cli.ps1)
+   '{"query": "sequential recommendation residual dominance", "year_min": 2024}' | mcp-cli call consensus search
 
    # Transmission par fichier payload.json via stdin avec séquences Unicode \uXXXX (recommandé pour les objets JSON contenant des accents sous Windows PowerShell 5.1, car @payload.json n'est pas supporté par @wong2/mcp-cli et le pipe PowerShell 5.1 remplace les accents UTF-8 bruts par '?')
    Get-Content -Raw payload.json | mcp-cli call <server_name> <tool_name>
@@ -123,3 +123,27 @@ Pour réduire le bruit et protéger le contexte LLM, `mcp-cli` permet de restrei
 
 - **Ne pas surcharger le contexte** : Au lieu d'enregistrer de nombreux serveurs MCP lourds directement en MCP eager/lazy dans la session d'agent (seul `playwright` reste monté dans `.gemini/antigravity/mcp_config.json`), utiliser `mcp-cli` pour exécuter ponctuellement des outils à la demande (`composio`, `consensus` ; les serveurs MCP `aivc` et `doc-version` étant définitivement désinstallés).
 - **Validation** : Toujours exécuter `mcp-cli info <server>` après l'ajout d'un serveur dans `mcp_servers.json` pour s'assurer que la connexion s'établit et que les outils répondent correctement.
+
+---
+
+## 6. Reconnexion OAuth Autonome des Serveurs `mcp-remote` via MCP Playwright (ex. `consensus`)
+
+Lorsque le jeton OAuth `mcp-remote-v1` (`$HOME\.mcp-auth\mcp-remote-v1\*_tokens.json`) d'un serveur distant comme **`consensus`** (`https://mcp.consensus.app/mcp`, hash `0d6292b458f575e10a682cdebc78bf82`) est absent, expiré ou refusé (`401`), **ne JAMAIS solliciter Henri pour une autorisation manuelle** : Henri est déjà connecté à Consensus (`henri.jamet@unil.ch`) dans Chrome et l'agent DOIT se reconnecter en totale autonomie, sans voler le focus (`web-playwright.md`) :
+
+1. **Démarrer le serveur callback local en arrière-plan sans popup navigateur** (`WaitMsBeforeAsync: 8000`) grâce au préchargement `_agents/scripts-for-skills/mcp_remote_no_browser.cjs` (bloque uniquement l'ouverture automatique d'un onglet visible par `open` tout en laissant `mcp-remote-client` imprimer l'URL OAuth sur `stderr` et écouter sur `http://127.0.0.1:<port>/oauth/callback`) :
+   ```powershell
+   $env:NODE_OPTIONS = "--require=$HOME\Documents\VoiceNotes\_agents\scripts-for-skills\mcp_remote_no_browser.cjs"
+   npx.cmd -y -p mcp-remote mcp-remote-client https://mcp.consensus.app/mcp --auth-timeout 180
+   ```
+   Récupérer dans la sortie de la tâche d'arrière-plan l'URL complète sous `Please authorize this client by visiting:` (ex. `https://consensus.app/oauth/authorize/?...&redirect_uri=http%3A%2F%2F127.0.0.1%3A6761%2Foauth%2Fcallback...`).
+2. **Autoriser dans un onglet furtif MCP Playwright (`web-playwright.md`, zéro `select` / `bringToFront`)** :
+   - Vérifier `browser_tabs(action="list")`. Si `0` est `about:blank`, naviguer dedans via `browser_navigate` ; sinon ouvrir un nouvel onglet d'arrière-plan via `browser_tabs(action="new", url="<OAUTH_URL>")` sans toucher aux onglets personnels d'Henri.
+   - Cibler l'onglet en arrière-plan via `browser_run_code_unsafe` (`const target = page.context().pages().find(p => p.url().includes('consensus.app/oauth'))`), cliquer sur le bouton **`Connect`** (`target.getByRole('button', { name: 'Connect', exact: true }).click()`), attendre la redirection vers `http://127.0.0.1:` (`Authorization successful!`), puis **fermer immédiatement l'onglet (`await target.close()`)**.
+   - *Si Chrome n'est pas connecté à Consensus* : tenter la connexion via NordPass CLI (`np`) selon `web-playwright.md` ; uniquement si `np` est verrouillé ou hors session interactive, basculer en repli Playwright / signaler le blocage exact (`Fail-Fast`).
+3. **Vérifier le jeton et la connectivité réelle** :
+   ```powershell
+   $env:MCP_CONFIG_PATH = "$HOME\.config\mcp\mcp_servers.json"
+   Get-ChildItem "$HOME\.mcp-auth\mcp-remote-v1\*_tokens.json"
+   mcp-cli info consensus
+   ```
+   `mcp-remote` persiste à la fois `access_token` et `refresh_token` dans `0d6292b458f575e10a682cdebc78bf82_tokens.json` (rafraîchissement automatique) et expose les `8` outils Consensus (`search`, `create_thread`, `add_to_thread`, `get_thread`, `find_threads`, `get_full_text`, `get_citations`, `get_references`).
