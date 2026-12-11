@@ -29,17 +29,19 @@ Ce skill définit l'architecture, la matrice d'outils et les protocoles opérati
     "args": [
       "-y",
       "@playwright/mcp@latest",
-      "--extension"
+      "--extension",
+      "--no-tab-group",
+      "--background"
     ],
     "env": {
-      "PLAYWRIGHT_MCP_EXTENSION_TOKEN": "4OaM_CIhz07mGrw8_0p5H5icCIPZO6GFzM4R61ZTJhI"
+      "PLAYWRIGHT_MCP_EXTENSION_TOKEN": "<jeton local>"
     }
   }
   ```
 - **Conséquences & Impératifs Opérationnels Majeurs** :
   - **Accès Direct aux Sessions Actives** : L'agent bénéficie instantanément des sessions, cookies et connexions déjà ouvertes par Henri dans son navigateur quotidien (SSO UNIL EduID, Moodle, Google Workspace, Prolific), sans ressaisie d'identifiants.
-  - **Furtivité Absolue Requise (Anti-Popup)** : Puisque le serveur interagit avec le navigateur personnel d'Henri, toute commande provoquant un focus de fenêtre (`bringToFront()`) perturbe directement son poste de travail Windows. Le travail en arrière-plan via CDP est obligatoire.
-  - **Isolation des Onglets & Nettoyage Systématique** : Tout agent ouvre impérativement son propre onglet dédié via `browser_tabs(action="new", url="...")` (qui devient automatiquement la page active CDP sans voler le focus OS) et a l'obligation stricte de le fermer via `browser_tabs(action="close")` dès sa tâche achevée. Zéro onglet orphelin toléré.
+  - **Furtivité Absolue Requise (Anti-Popup)** : Puisque le serveur interagit avec le navigateur personnel d'Henri, toute commande provoquant un focus de fenêtre (`bringToFront()`) perturbe directement son poste de travail Windows. Les drapeaux `--no-tab-group --background` (`Playwright Extension >= 0.6.0`) empêchent les groupes d'onglets orphelins et maintiennent le travail en arrière-plan via CDP (cf. [web-playwright.md](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/rules/web-playwright.md)).
+  - **Réutilisation de `0: about:blank`, Isolation & Nettoyage Complet** : Vérifier d'abord `browser_tabs(action="list")` ; si la session démarre sur un onglet dédié `0: about:blank`, naviguer directement dedans via `browser_navigate` (n'appeler `browser_tabs(action="new")` que si `0` est un onglet personnel d'Henri ou qu'un second onglet est requis). En fin de mission, fermer via `browser_tabs(action="close", index=...)` **chaque onglet ouvert ou utilisé par la mission, y compris `0: about:blank`** (ne jamais fermer un onglet personnel préexistant d'Henri). Zéro onglet orphelin toléré.
 
 ---
 
@@ -84,10 +86,14 @@ Le skill opère selon deux modes d'action rigoureusement étanches selon la natu
 Ce mode s'applique aux saisies sensibles sur des portails institutionnels (ex: formulaires éthiques CER-UNIL, administration des cours Moodle, configurations de plateformes scientifiques comme Prolific) :
 
 - **Protocole Furtif en Arrière-Plan** :
-  1. *Création discrète* : `browser_tabs(action="new", url="<URL>")` (initialise l'onglet de travail et le positionne en page active sans voler le focus de l'OS).
+  1. *Initialisation discrète* : vérifier `browser_tabs(action="list")` ; réutiliser directement `0: about:blank` via `browser_navigate(url="<URL>")` (ou ouvrir via `browser_tabs(action="new", url="<URL>")` uniquement si `0` est une page personnelle d'Henri).
   2. *Observation silencieuse sans focus* : `browser_snapshot` et inspections ciblées sans jamais appeler `browser_tabs(action="select")` ni perturber la fenêtre Windows active d'Henri.
-  3. *Fermeture immédiate obligatoire* : `browser_tabs(action="close")` dès que l'assistance ou la vérification est achevée (zéro onglet orphelin).
-- **Rôle d'Observateur & Guide Passif** : L'agent observe l'état du formulaire via `browser_snapshot` et prépare des propositions précises, mais **ne soumet pas de formulaire sensible unilatéralement**. C'est Henri qui applique manuellement les saisies et clique sur les validations critiques.
+  3. *Fermeture immédiate obligatoire* : `browser_tabs(action="close", index=...)` sur chaque onglet de la mission (y compris `0: about:blank`) dès que l'assistance ou la vérification est achevée (zéro onglet orphelin).
+- **Accès aux Identifiants via NordPass CLI (`np`) & Relais 2FA** : L'extension Chrome NordPass (`ohfgljdgelakfkefopgklcohadegdpjf`) tourne dans un monde isolé inaccessible à Playwright CDP. Lorsqu'un site demande une connexion (session expirée ou portail non connecté), utiliser directement la **CLI officielle NordPass (`np`, `%LOCALAPPDATA%\Programs\NordPass CLI\np.exe`, auto-installée et maintenue déverrouillée silencieusement toutes les `10 min` par SlideFlow dès qu'Henri l'a déverrouillée une fois)** selon la procédure suivante :
+  1. Vérifier l'état du coffre via `np whoami --format json` (si verrouillé ou session expirée, le signaler en texte clair dans le chat sans jamais appeler `ask_question`, afin qu'Henri exécute `np unlock` ou `np signin`).
+  2. Identifier l'entrée avec `np item list --type password --search "<site>" --format json`, puis récupérer le mot de passe via `np item get <id> --field password --format json` et remplir les champs via Playwright `.fill(..., { force: true })` (ne pas compter sur `Ctrl+V` presse-papiers en onglet d'arrière-plan). **Ne jamais recopier ni afficher de mot de passe dans le chat, les notes ou les artéfacts.**
+  3. Dès qu'une **double authentification (2FA push mobile, SMS, code Challenge, Passkey)**, un CAPTCHA ou une validation finale survient, le signaler en texte clair dans le chat et, si pertinent en session interactive, poser un timer `schedule` pour revérifier après validation par Henri (ou le consigner en `- [ ] 🚨` en `/one-shot`) — **sans jamais bloquer la session avec `ask_question`**.
+- **Rôle d'Observateur & Co-navigation** : L'agent observe, se connecte via `np` si besoin et pré-remplit les formulaires sans jamais soumettre de demande finale sensible ni exécuter de transaction unilatéralement (cf. [web-playwright.md](file:///c:/Users/Jamet/Documents/VoiceNotes/_agents/rules/web-playwright.md)).
 - **Plafond Strict de 5 Actions par Lot (≤ 5 actions)** :
   * Les actions sont découpées en paquets digestes de 1 à 5 actions maximum dans `<appDataDir>\brain\<conversation-id>\lot_actions_browser_XX.md` (`RequestFeedback: true`).
   * Chaque action comporte : localisation précise, libellé exact du champ, texte à copier prêt à l'emploi (fenced code block), et justification réglementaire/méthodologique.
@@ -104,9 +110,9 @@ Ce mode s'applique aux saisies sensibles sur des portails institutionnels (ex: f
 Ce mode s'applique à tous les agents d'exploration, de test et d'implémentation (ex: `hotel-scout`, cartographies Google Maps, prospection de documentation web, vérification d'interfaces graphiques développées par les builders) :
 
 - **Cycle de Vie Furtif Autonome Obligatoire** :
-  1. *Création discrète* : `browser_tabs(action="new", url="<URL>")` pour initialiser la page de travail.
+  1. *Initialisation discrète* : vérifier `browser_tabs(action="list")` ; réutiliser `0: about:blank` via `browser_navigate(url="<URL>")` (ou `browser_tabs(action="new", url="<URL>")` uniquement si `0` est un onglet personnel d'Henri).
   2. *Interactions silencieuses sans focus* : navigation (`browser_navigate`), clics (`browser_click`), saisies (`browser_fill_form`, `browser_type`), attentes (`browser_wait_for`) et snapshots exécutés directement via CDP sur la page courante, avec **interdiction formelle d'appeler `browser_tabs(action="select")`**.
-  3. *Nettoyage systématique* : appel obligatoire de `browser_tabs(action="close")` dès que les données sont extraites ou le test achevé. Zéro onglet orphelin laissé dans le Chrome d'Henri.
+  3. *Nettoyage systématique* : appel obligatoire de `browser_tabs(action="close", index=...)` sur tous les onglets de la mission (y compris `0: about:blank`) dès que les données sont extraites ou le test achevé. Zéro onglet orphelin laissé dans le Chrome d'Henri.
 - **Autonomie Opérationnelle Complète** :
   * L'agent navigue librement (`browser_navigate`, `browser_navigate_back`, `browser_tabs`).
   * Il explore et interagit avec la page (`browser_snapshot`, `browser_click`, `browser_fill_form`, `browser_hover`, `browser_select_option`).
