@@ -12,7 +12,7 @@ aliases:
 
 > [!IMPORTANT]
 > **Rôle Canonique dans le Cycle de Recherche (5 Skills Orthogonaux)** :
-> 0. [`sota-ideation`](../sota-ideation/SKILL.md) *(MODE FULL AUTO RESEARCH)* : explore en autonomie les papiers SOTA alignés avec la thèse d'Henri (#1 notation automatique, #2 apprentissage IA, #3 recommandation éducative & LLM/SLM), conçoit et implémente un PoC *autoresearch* en sandbox isolé (`0 CHF`), puis soumet le dossier à **`idea-evaluator` (Claude Opus aveugle)** avant toute remontée à Henri.
+> 0. [`sota-ideation`](../sota-ideation/SKILL.md) *(MODE AUTO-RESEARCH CLOISONNÉ — QUOTA `> +5 %`, MAX 1/JOUR)* : explore en autonomie les papiers SOTA alignés avec la thèse d'Henri (#1 notation automatique, #2 apprentissage IA, #3 recommandation éducative & LLM/SLM), crée un PoC `0 CHF` dans `~/Documents/code/auto-research/<slug>/`, rédige un fichier littéral `synopsis.md` et le passe **seul** à **`idea-evaluator` (Claude Opus aveugle)** : tout synopsis non `🟢 GO` est **jeté immédiatement sans jamais être raffiné**, et toute validation `🟢 GO` entraîne un **arrêt immédiat** pour remise à Henri.
 > 1. **`idea-evaluator` (AMONT — Go / No-Go)** : évalue une idée brute ou un synopsis **1 page recto-verso** *avant* d'investir des mois, afin d'éliminer les projets à faible nouveauté ou non publiables en `<= 6 mois`.
 > 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION — strictement sur expériences validées par Henri)* : expérimentation itérative *ceteris paribus* & Rasoir d'Ockham.
 > 3. [`scientific-writing`](../scientific-writing/SKILL.md) *(RÉDACTION)* : prose senior, chiffres en tableaux, *Limitations* concises, *Related Work* affirmé.
@@ -32,7 +32,7 @@ aliases:
 - Avant de démarrer un nouveau projet de thèse, un chapitre d'article, une étude utilisateur Prolific ou un dépôt d'amendement éthique / OSF.
 - Lorsqu'Henri soumet un **synopsis 1 page recto-verso** (`.pdf`, `.tex`, `.md`) ou une idée brute à calibrer avant de la présenter à **Yash** ou **Michalis**.
 - Pour comparer plusieurs idées candidates en **tournoi par paires** (*pairwise ranking*, plus fiable que la notation absolue) et choisir la seule digne d'un créneau de `<= 6 mois`.
-- Pour servir de **porte couperet aveugle obligatoire (Claude Opus)** en fin de boucle autonome **Full Auto Research** ([`sota-ideation`](../sota-ideation/SKILL.md), `14/12/2026`) : un candidat autonome n'est soumis à Henri que s'il obtient un PoC clairement positif **ET** le verdict **`🟢 GO`** de Claude Opus (`Novelty >= 3.5/4`, `Soundness >= 3.5/4`, critères ECIR `>= 4/5`).
+- Pour servir de **porte couperet aveugle `1-Shot` obligatoire (Claude Opus)** en fin de boucle autonome **Auto-Research** ([`sota-ideation`](../sota-ideation/SKILL.md), `14/12/2026`) : Antigravity ne transmet **que** le fichier littéral `synopsis.md` à Claude Opus (`Novelty`, `Soundness`, `Feasibility <= 6m` + **5 critères ECIR `/5`**). Si Claude ne valide pas **`🟢 GO`** (`Novelty >= 3.5/4`, `Soundness >= 3.5/4`, critères ECIR `>= 4/5`), le synopsis est **jeté définitivement sans aucun raffinement** ; dès `🟢 GO`, l'agent **s'arrête immédiatement** et remet le synopsis à Henri.
 - Pour réévaluer un projet en cours après un rejet ou un signal froid des superviseurs et décider entre **pivot mécaniste**, **re-routage** (Demo track, sous-piste ciblée, CORE B, extension journal, composant secondaire) ou **arrêt net**.
 
 ---
