@@ -12,7 +12,7 @@ aliases:
 
 > [!IMPORTANT]
 > **Rôle Canonique dans le Cycle de Recherche (5 Skills Orthogonaux)** :
-> 0. [`sota-ideation`](../sota-ideation/SKILL.md) *(EXPLORATION SOTA)* : veille hebdomadaire ou ciblée sur des conférences de haut niveau, lecture critique d'articles récents, mini-reproduction gratuite si faisable et présentation propre du problème sans spoiler pour nourrir l'intuition d'Henri.
+> 0. [`sota-ideation`](../sota-ideation/SKILL.md) *(MODE FULL AUTO RESEARCH)* : explore en autonomie les papiers SOTA alignés avec la thèse d'Henri (#1 notation automatique, #2 apprentissage IA, #3 recommandation éducative & LLM/SLM), conçoit et implémente un PoC *autoresearch* en sandbox isolé (`0 CHF`), puis soumet le dossier à **`idea-evaluator` (Claude Opus aveugle)** avant toute remontée à Henri.
 > 1. **`idea-evaluator` (AMONT — Go / No-Go)** : évalue une idée brute ou un synopsis **1 page recto-verso** *avant* d'investir des mois, afin d'éliminer les projets à faible nouveauté ou non publiables en `<= 6 mois`.
 > 2. [`autoresearch`](../autoresearch/SKILL.md) *(EXÉCUTION — strictement sur expériences validées par Henri)* : expérimentation itérative *ceteris paribus* & Rasoir d'Ockham.
 > 3. [`scientific-writing`](../scientific-writing/SKILL.md) *(RÉDACTION)* : prose senior, chiffres en tableaux, *Limitations* concises, *Related Work* affirmé.
@@ -32,6 +32,7 @@ aliases:
 - Avant de démarrer un nouveau projet de thèse, un chapitre d'article, une étude utilisateur Prolific ou un dépôt d'amendement éthique / OSF.
 - Lorsqu'Henri soumet un **synopsis 1 page recto-verso** (`.pdf`, `.tex`, `.md`) ou une idée brute à calibrer avant de la présenter à **Yash** ou **Michalis**.
 - Pour comparer plusieurs idées candidates en **tournoi par paires** (*pairwise ranking*, plus fiable que la notation absolue) et choisir la seule digne d'un créneau de `<= 6 mois`.
+- Pour servir de **porte couperet aveugle obligatoire (Claude Opus)** en fin de boucle autonome **Full Auto Research** ([`sota-ideation`](../sota-ideation/SKILL.md), `14/12/2026`) : un candidat autonome n'est soumis à Henri que s'il obtient un PoC clairement positif **ET** le verdict **`🟢 GO`** de Claude Opus (`Novelty >= 3.5/4`, `Soundness >= 3.5/4`, critères ECIR `>= 4/5`).
 - Pour réévaluer un projet en cours après un rejet ou un signal froid des superviseurs et décider entre **pivot mécaniste**, **re-routage** (Demo track, sous-piste ciblée, CORE B, extension journal, composant secondaire) ou **arrêt net**.
 
 ---
@@ -69,15 +70,18 @@ Lire [`references/venue-rubrics-and-discourse.md`](references/venue-rubrics-and-
 
 ### Phase 3 — Notation Calibrée, Second Avis Aveugle **Claude Opus** & Test `<= 6 Mois`
 Lire [`references/novelty-soundness-calibration.md`](references/novelty-soundness-calibration.md).
-1. **Grille de Notation Double (Auto-Audit Calibré)** sur l'échelle de la conférence cible **ET** sur l'échelle harmonisée `1.0–4.0` de Yash (`1 = Poor / Dead`, `2 = Fair / CORE B`, `3 = Good / Seuil CORE A`, `4 = Excellent / CORE A*`) :
-   - **Novelty / Originality** (`1.0–4.0`) : *Mécanisme nouveau (CORE A) vs combinaison d'existant / « rat race » (CORE B)* ?
-   - **Soundness / Methodological Rigor** (`1.0–4.0`) : *Baselines non-hommes de paille, absence de facteurs de confusion (budget de calcul, longueur, familiarité d'interface, fuite temporelle), puissance statistique, critère de falsification net, zéro constante magique*.
-   - **Ideation-Execution Gap Check** *(Si et al., ICLR 2026)* : identifier les **2 à 3 hypothèses cachées** les plus susceptibles de s'effondrer dès l'implémentation réelle.
-   - **Feasibility `<= 6 mois`** (`1.0–4.0` + rétroplanning réaliste en semaines) : décompter les délais **incompressibles** (préparation données, **CER-HEC / éthique + OSF : 4 à 8 semaines**, calcul GPU / DVC, pilote + recrutement Prolific, analyses, rédaction + règle **J-14 Michalis**, date exacte de la prochaine soumission). Vérifier qu'un **Spike MVP de 2 à 3 semaines** peut tester l'hypothèse la plus risquée avant d'engager le reste.
+1. **Grille de Notation Double (Auto-Audit Calibré)** sur l'échelle harmonisée `1.0–4.0` de Yash (`1 = Poor / Dead`, `2 = Fair / CORE B`, `3 = Good / Seuil CORE A`, `4 = Excellent / CORE A*`) **ET** sur les **5 critères structurels ECIR (`1–5`) intégrés par Henri (`spark #67102`, plus `Relevance` & `Overall`, adaptés à la rubrique exacte de la conférence/piste cible selon Yash `spark #67081`)** :
+   - **Axes couperets Yash (`1.0–4.0`)** : **Novelty / Originality** (*Mécanisme nouveau CORE A vs combinaison d'existant CORE B*), **Soundness / Methodological Rigor** (*Baselines non-hommes de paille, zéro confound, puissance, critère de falsification, zéro constante magique*), **Feasibility `<= 6 mois`** (*délais incompressibles, CER-HEC/OSF, calcul GPU, J-14 Michalis, Spike MVP 2–3 sem.*) + **Ideation-Execution Gap Check** *(Si et al., ICLR 2026 : 2 à 3 hypothèses cachées qui cassent dès l'implémentation)*.
+   - **5 Critères ECIR (`1–5` : `1 poor`, `2 fair-low`, `3 fair/borderline`, `4 good`, `5 excellent`) + `Relevance` (`1–5`) & `Overall` (`1–5`)** :
+     1. **`Originality of the work`** (`1–5`) : delta conceptuel/mécanistique réel face aux 3–5 concurrents les plus proches ;
+     2. **`Technical soundness`** (`1–5`) : validité du protocole, baselines, tests statistiques, absence de sur-promesse ;
+     3. **`Quality of presentation`** (`1–5`) : focus unique (zéro *conceptual mess*), clarté structurelle et adéquation au gabarit (ex. 3 pages Demo AAAI) ;
+     4. **`Adequacy of Citations`** (`1–5`) : couverture complète et juste des concurrents `2024–2026` et des baselines récentes (zéro omission majeure) ;
+     5. **`Reproducibility`** (`1–5`) : code/données/prompts/APK/démonstrateur publiables, scripts déterministes, télémétrie réelle reproductible.
 2. **Second Avis Aveugle Indépendant via Claude Opus (Anti-Biais d'Auto-Préférence — Yash `08/12/2026`)** :
-   - Vérifier les quotas via `python "_agents\scripts-for-skills\claude_subagent.py" --quota-only` (cf. `delegation-claude-code.md`).
-   - Si quota disponible, invoquer `claude_subagent.py` avec le prompt aveugle de [`references/novelty-soundness-calibration.md`](references/novelty-soundness-calibration.md) en transmettant **uniquement** (a) le synopsis 1 page recto-verso brut, (b) les questions exactes de la grille officielle de la conférence cible, et (c) la table brute des 3–5 concurrents trouvés sur Consensus — **sans jamais révéler ta propre note ni l'attachement d'Henri**.
-   - **Règle de réconciliation conservatrice** : afficher les deux évaluations côte à côte (`Gemini` vs `Claude Opus`). En cas d'écart `>= 0.5 pt` sur `Novelty` ou `Soundness`, retenir par défaut **la note la plus sévère**, sauf preuve factuelle irréfutable montrant une erreur de lecture du second modèle.
+   - Vérifier les quotas via `python "_agents\scripts-for-skills\claude_subagent.py" --quota-only` (cf. `claude-code/SKILL.md`).
+   - Si quota disponible, invoquer `claude_subagent.py` avec le prompt aveugle de [`references/novelty-soundness-calibration.md`](references/novelty-soundness-calibration.md) en transmettant **uniquement** (a) le synopsis / dossier factuel brut, (b) la grille officielle exacte de la conférence/piste cible + les **5 critères ECIR (`1–5`)**, et (c) la table brute des concurrents Consensus / papiers récents de la venue — **sans jamais révéler ta propre note ni l'attachement d'Henri**.
+   - **Règle de réconciliation conservatrice** : afficher les deux évaluations côte à côte (`Gemini` vs `Claude Opus`) sur `Novelty`, `Soundness`, `Feasibility` et les **5 critères ECIR**. En cas d'écart `>= 0.5 pt`, retenir par défaut **la note la plus sévère**, sauf preuve factuelle irréfutable montrant une erreur de lecture du second modèle.
 3. **Pre-Mortem Brutal (« Rejet dans 6 mois »)** : rédiger en **1 paragraphe clinique** la méta-review exacte d'Area Chair expliquant pourquoi le papier vient d'être rejeté avec `Novelty = 2` ou `Soundness = 2` si rien n'est changé.
 
 ### Phase 4 — Verdict, Probabilité de Publication & Routage Stratégique du Portefeuille
@@ -98,7 +102,7 @@ Attribuer **un unique verdict principal** sans ambiguïté, accompagné d'une fo
 
 1. **En session interactive ou `/one-shot`** : produire un rapport structuré dans une sous-note Obsidian dédiée (ex. `notes/Evaluation Novelty Soundness <Sujet>.md` selon `coffre-obsidian.md` — ou directement dans le chat + mise à jour de la Note Maîtresse si le projet existe déjà ; diffs capturés automatiquement dans SlideFlow, zéro `ask_question`).
 2. **Structure minimale du rapport d'évaluation** :
-   - **Verdict en tête** (`🟢 GO` / `🟡 PIVOT` / `🟠 RE-ROUTE` / `🔴 NO-GO`) + Tableau synthétique des scores (`Gemini` vs `Claude Opus`, `Novelty`, `Soundness`, `Feasibility <= 6 mois`, `Probabilité d'acceptation estimée`, `Meilleure venue / piste`).
+   - **Verdict en tête** (`🟢 GO` / `🟡 PIVOT` / `🟠 RE-ROUTE` / `🔴 NO-GO`) + Synthèse des scores (`Gemini` vs `Claude Opus` : `Novelty /4`, `Soundness /4`, `Feasibility <= 6m /4`, les **5 critères ECIR `/5`** [`Originality`, `Technical soundness`, `Quality of presentation`, `Adequacy of Citations`, `Reproducibility`] + `Relevance /5` & `Overall /5`, `Probabilité d'acceptation`, `Meilleure venue / piste`).
    - **Synthèse Heilmeier (1 phrase) & Audit du Synopsis 1 Page Recto-Verso** (points manquants `[⚠ MISSING]`).
    - **Comparaison État de l'Art (Consensus + 2 Dernières Années de la Venue)** : requêtes exécutées + **Kill Table des 3–5 concurrents les plus proches** + diagnostic d'encombrement.
    - **Évaluation sur la Grille Officielle de la Venue Cible** (Forces réelles, Faiblesses fatales `🔴`, Risques de mauvaise lecture `🟡`, Risques *Ideation-Execution Gap*).

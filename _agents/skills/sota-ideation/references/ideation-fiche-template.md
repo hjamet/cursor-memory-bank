@@ -1,6 +1,6 @@
-# 📋 Gabarit de Fiche Hebdomadaire & Sources Programmees SOTA (`sota-ideation`)
+# 📋 Gabarit de Fiche *Full Auto Research* & Sources Programmées SOTA (`sota-ideation`)
 
-Ce référentiel complète [`SKILL.md`](../SKILL.md) avec : (1) le gabarit exact des fiches Obsidian d'idéation (100 % conforme à `coffre-obsidian.md` : titres en questions `?`, zéro tableau Markdown dans le coffre, `Context-First`, bloc anti-spoiler `<details>`), et (2) les points d'accès gratuits et sans clé pour explorer les actes récents (`2025–2026+`).
+Ce référentiel complète [`SKILL.md`](../SKILL.md) avec : (1) les points d'accès gratuits et sans clé pour explorer les actes récents (`2025–2026+`) alignés sur la thèse d'Henri (priorité #1 notation automatique, #2 apprentissage assisté par IA, #3 recommandation éducative & LLM/SLM), et (2) le gabarit exact des fiches Obsidian produites **uniquement pour les candidats validés `🟢 GO` par Claude Opus** (100 % conforme à `coffre-obsidian.md` : titres en questions `?`, zéro tableau Markdown dans le coffre, `Context-First`, **solutions proposées, résultats du PoC et contre-validation Claude affichés directement en clair — zéro bloc `<details>`**).
 
 *(Pour les grilles de review détaillées et le discours communautaire de chaque conférence, lire [`../../idea-evaluator/references/venue-rubrics-and-discourse.md`](../../idea-evaluator/references/venue-rubrics-and-discourse.md) — source unique DRY.)*
 
@@ -33,94 +33,71 @@ Ce référentiel complète [`SKILL.md`](../SKILL.md) avec : (1) le gabarit exact
 
 ---
 
-## 2. Gabarit Canonique d'une Fiche Hebdomadaire Obsidian
+## 2. Gabarit Canonique d'une Fiche Candidate Validée `🟢 GO` (*Full Auto Research*)
 
-- **Chemin** : `notes/Ideation SOTA YYYY MM DD <Conf> <Sujet Court>.md` *(espaces uniquement, zéro `-` ni `_`, ex. `notes/Ideation SOTA 2026 12 14 RecSys Debiasing LLM Rerankers.md`)*
+- **Condition stricte de création** : créer cette fiche **uniquement** lorsqu'un candidat a obtenu des résultats empiriques fortement positifs en sandbox (`~/Documents/code/auto-research/<slug>/`, `0 CHF`) **ET** la contre-validation aveugle **`🟢 GO`** de **Claude Opus** (`Novelty >= 3.5/4`, `Soundness >= 3.5/4`, critères ECIR `>= 4/5`). Les candidats recalés sont archivés silencieusement dans `_agents/memory/sota_ideation_state.json`.
+- **Chemin** : `notes/Ideation SOTA YYYY MM DD <Conf> <Sujet Court>.md` *(espaces uniquement, zéro `-` ni `_`, ex. `notes/Ideation SOTA 2026 12 21 ACL Calibration Notation Automatique.md`)*
 - **Illustration unique obligatoire** : générée via `image-generator` dans `_attachments/Ideation SOTA YYYY MM DD <Conf> <Sujet Court>.jpg` *(jamais partagée avec une autre note)*.
-- **Zéro tag `#project` / `#todo`** : c'est une fiche de veille/idéation rattachée au hub [[notes/Veille SOTA et Ideation Recherche|Veille SOTA et Idéation Recherche]].
-- **Zéro tableau Markdown dans la note Obsidian** (`coffre-obsidian.md`).
+- **Zéro tag `#project` / `#todo`** et **zéro tableau Markdown** (`coffre-obsidian.md`). **Zéro bloc `<details>`** : les idées de solutions, résultats PoC et verdict Claude Opus s'affichent directement en clair.
 
 ```markdown
 ---
 parent: "[[notes/Veille SOTA et Ideation Recherche]]"
 type: ideation-sota
-status: to-read
+status: claude-validated-go
 venue: "<Nom Conférence & Édition>"
 venue_rank: "<CORE A* / CORE A / CORE B>"
-research_axis: "<Axe 1 RecSys-IR / Axe 2 Human-AI / Axe 3 AI-Ed / Axe 4 LLM-Eval>"
-paper_title: "<Titre exact de l'article audité>"
+research_axis: "<Axe 1 Notation Auto / Axe 2 Apprentissage IA / Axe 3 RecSys Educatif LLM-SLM>"
+paper_title: "<Titre exact de l'article SOTA de départ>"
 paper_url: "<URL PDF / OpenReview / arXiv>"
-code_url: "<URL GitHub / HF ou none>"
-reproduction_status: "<reproduced | discrepancy | skipped>"
+sandbox_repo: "<Nom du dossier sandbox auto-research/<slug>>"
+claude_verdict: "GO"
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
 Image: "[[Ideation SOTA YYYY MM DD <Conf> <Sujet Court>.jpg]]"
 ---
 
-# 🔭 <Question simple résumant le problème nu identifié dans l'article ?>
+# 🏆 <Question simple résumant le problème ouvert et l'idée originale validée ?>
 
 ![[Ideation SOTA YYYY MM DD <Conf> <Sujet Court>.jpg]]
-*Légende sobre illustrant visuellement le mécanisme ou point de rupture étudié.*
+*Légende sobre illustrant visuellement le mécanisme original proposé et le gain empirique démontré.*
 
 [[notes/Veille SOTA et Ideation Recherche|Hub Veille SOTA & Idéation Recherche]] | [[notes/Statut et Calendrier de These Doctorat UNIL|Thèse UNIL]]
 
 ---
 
-## 🏛️ Quelle Conférence et Quel Article Récent Sont Audités Cette Semaine ?
+## 🏛️ Quel Verrou SOTA Aligné avec la Thèse Est Visé et Pour Quelle Conférence ?
 
-- **Conférence ciblée** : **<Nom & Année>** (`<CORE>`, prochaine soumission `<Date ou fenêtre>`, lieu `<Ville>` `<🚆 < 24h / hybride / ✈️>`). **Discours actuel de la conférence** : `1–2` phrases sur ce que le comité valorise en ce moment et pourquoi cela recoupe nos thèmes.
-- **Article audité** : *<Titre exact>* (<Auteurs>, <Venue Année>) — [PDF](<URL>) · [Code](<URL ou "Code non publié">).
-- **L'article en 3 phrases limpides (`Context-First`, zéro jargon nu)** : (1) quel problème les auteurs attaquent et sur quelles données/tâches ; (2) comment fonctionne leur méthode dans ses grandes lignes ; (3) quel résultat principal ils revendiquent.
+- **Conférence ciblée** : **<Nom & Année>** (`<CORE>`, prochaine soumission `<Date>`, lieu `<Ville>` `<🚆 < 24h / hybride / ✈️>`), cohérence directe avec la thèse d'Henri (`<Notation Automatique / Apprentissage IA / Recommandation Éducative>`).
+- **Articles de départ lus intégralement** : *<Titre exact>* (<Auteurs>, <Venue Année>) — [PDF](<URL>) · [Code](<URL>).
+- **Le problème en 3 phrases limpides (`Context-First`, zéro jargon nu)** : quel verrou mécanistique concret bloque l'état de l'art, pourquoi un correctif cosmétique échoue, et confirmation anti-redondance **MCP Consensus + actes `2025–2026+`** (liste concise des `3–5` concurrents les plus proches et delta exact).
 
-Source : <URL complète de l'article + URL officielle de la conférence>
-
----
-
-## 🔍 Quel Est le Problème ou la Limitation Réelle Identifiée (Sans Spoiler de Solution) ?
-
-Expliquer le point qui coince de manière **très simple, concrète et auto-suffisante** en 1 à 2 paragraphes courts (et, si cela éclaire immédiatement le mécanisme, un schéma Mermaid minimal `flowchart LR` ou un exemple concret chiffré). Distinguer clairement :
-- **Ce que l'article suppose ou affirme** (ancré mot pour mot sur `[§x]`, `[Table y]`, `[Eq. z]`).
-- **Où cela casse, biaisé ou devient fragile** (limitation explicite des auteurs ou faille cachée repérée façon reviewer), et pourquoi un correctif cosmétique ne suffit pas.
-- **Vérification anti-doublon (MCP Consensus + actes `2025–2026+`)** : `1` phrase confirmant après fouille récente si ce verrou reste réellement ouvert (en précisant le statut d'accès MCP Consensus si OAuth requis).
-
-Source : <URL article (`[§x]`, `[Table y]`)>
-> « <Citation exacte verbatim d'un court extrait clé de l'article ou d'une limitation officielle> »
+Source : <URL article + requête MCP Consensus>
+> « <Citation exacte verbatim d'un court extrait clé de l'article de départ> »
 
 ---
 
-## 🧪 Qu'a Donné la Mini-Reproduction Gratuite et Rapide ?
+## 💡 Quelle Idée Originale Constructive Est Proposée (Visible en Clair, Zéro `<details>`) ?
 
-- **Statut** : `✅ Reproduit` / `⚠️ Écart constaté` / `⏭️ Non reproduit (raison factuelle : <ex. code privé / dataset > 20 Go / API payante>)`.
-- **Si exécutée (`0 CHF`, `<= 15 min`, dossier hors coffre `~/Documents/code/sota-repro/<slug>/`)** :
-  - *Périmètre exact testé* : jeu de données / tranche, modèle, graine, commande exécutée et durée réelle.
-  - *Résultat publié vs résultat reproduit* : comparaison factuelle directe (zéro spin).
-  - *Résultat de la micro-sonde diagnostique* (le cas échéant) : ce que le test ciblé confirme ou infirme sur la limitation.
-
-Source : `<commande exacte exécutée et sortie brute clé ou URL du dépôt officiel>`
+Exposer directement en 1 à 2 paragraphes limpides (plus un schéma Mermaid sobre `flowchart LR` si utile) le **mécanisme original unique** conçu selon le Critère d'Ockham, son ancrage mathématique ou conceptuel, et ce qui le distingue nettement des `3–5` concurrents les plus proches (barrière à l'entrée, zéro bricolage *X + Y*, sans étude utilisateur forcée si inutile).
 
 ---
 
-## 🧠 Quelles Questions d'Amorce Pourraient Guider Ta Propre Intuition ?
+## 🧪 Quels Résultats Empiriques Fortement Positifs le PoC *Autoresearch* a-t-il Démontrés (`0 CHF`) ?
 
-- <Question ouverte 1 centrée sur la cause racine du problème — sans souffler la réponse>
-- <Question ouverte 2 centrée sur un protocole expérimental, une métrique ou (uniquement si le sujet l'exige — arbitrage Yash `09/12/2026`) une étude humaine possible>
-- <Question ouverte 3 centrée sur l'angle qui rendrait une solution difficile à répliquer en un week-end (`Novelty >= 3`)>
+- **Banc de test & protocole *ceteris paribus*** : jeu de données public exact, split sans fuite, graine, baselines fortes non-hommes de paille, coût `0 CHF`, dossier sandbox hors coffre `auto-research/<slug>`.
+- **Résultats chiffrés clés & significativité statistique** : comparaison factuelle directe face aux baselines et ablations Ockham (`keep` / `discard`), avec $p$-valeurs appariées et compromis complexité/gain.
+- **Limites honnêtes & points à consolider pour la soumission (`<= 6 mois`)** : ce que le PoC prouve déjà et ce qu'il reste à étendre pour passer du PoC au papier final.
+
+Source : `<commande exécutée et extrait clé de results.tsv>`
 
 ---
 
-## 💡 Quelles Premières Intuitions l'Agent Propose-t-il en Complément ?
+## ⚖️ Quelle Contre-Validation Aveugle Claude Opus (`idea-evaluator` + 5 Critères ECIR) a-t-elle Prononcée ?
 
-<details>
-<summary>💡 Premières intuitions et pistes de l'agent (ouvrir après ta propre réflexion)</summary>
+- **Verdict aveugle Claude Opus** : **`🟢 GO` (Publiable en `<Conférence cible>`)** — `Novelty <x>/4`, `Soundness <x>/4`, `Feasibility <= 6m <x>/4` · **5 critères ECIR `/5`** : `Originality <x>/5`, `Technical soundness <x>/5`, `Quality of presentation <x>/5`, `Adequacy of Citations <x>/5`, `Reproducibility <x>/5`, `Relevance <x>/5`, `Overall <x>/5` · Probabilité d'acceptation estimée `<fourchette>`.
+- **Points forts retenus & objections résiduelles (Pre-Mortem)** : synthèse fidèle de l'audit aveugle Claude Opus et actions exactes recommandées à Henri s'il décide de vérifier, peaufiner et promouvoir cette piste en `#project`.
 
-### Piste 1 — <Nom court du mécanisme candidat> ?
-- **Intuition centrale (1 phrase)** : <Comment attaquer la cause racine simplement selon Ockham>.
-- **Barrière à l'entrée & Fit conférence** : <Pourquoi ce n'est pas un simple « X + Y » et pourquoi cela vise `Novelty >= 3` / `Soundness >= 3` en `<= 6 mois`>.
-- **Risque principal (*Ideation-Execution Gap*)** : <Hypothèse la plus risquée à tester en premier sur un Spike MVP>.
-
-### Piste 2 (optionnelle) — <Angle alternatif (ex. diagnostic formel, benchmark contrôlé, ou étude humaine si pertinent)> ?
-- **Intuition centrale (1 phrase)** : <...>.
-- **Suite proposée si tu veux creuser** : commenter cette fiche dans SlideFlow pour obtenir un avis critique sans complaisance, concevoir un PoC très rapide (exécuté uniquement après ton accord) puis passer l'idée retenue au crible de `/idea-evaluator` (synopsis 1 page recto-verso + MCP Consensus + second avis aveugle Claude Opus).
-
-</details>
+Source : `<artefact / invocation claude_subagent.py blind review>`
+> « <Extrait verbatim du verdict final de Claude Opus> »
 ```
