@@ -1,0 +1,1232 @@
+#!/usr/bin/env python3
+# SLIDEFLOW_ORAL_DIFFS_VERSION=2.33.0
+"""
+oral_positive_diffs.py (v2.33.0) — Single source of truth for SlideFlow's
+Oral Positive Diffs feed (`_agents/Oral Positive Diffs.md`), automatically mirrored to Google Drive
+by Gemini Sync for voice/oral consultation.
+
+Invariants:
+- Positive diffs ONLY: added blocks and the new side of rewritten blocks (zero deletions, zero HTML tags).
+- Autonomous accumulation: new diffs from any agent run are ADDED alongside previously unread notes and
+  sections so Henri sees both older unread updates and brand-new changes together.
+- In-place section overwrite on rewrite: because each unread note keeps its pre-edit baseline until
+  explicitly marked read, rewriting an already-unread section cleanly replaces that section's diff
+  without duplicating it and without disturbing any other section or note.
+- Oral-only clearing/marking as read: `mark-read` clears a specific section, specific note(s), or all
+  unread diffs ONLY when Henri confirms orally (or triggers a manual clear).
+- Cross-process lock in %TEMP% (`slideflow_oral_diffs.lock`) + atomic fsync/replace; zero Vault churn
+  when content is unchanged.
+- Fail-Fast: invalid CLI arguments, corrupted state JSON, or ambiguous note targets raise explicit errors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import difflib
+import errno
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import unicodedata
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+VERSION = "2.33.0"
+DEFAULT_OUTPUT_REL = "_agents/Oral Positive Diffs.md"
+STATE_REL = "_agents/oral_positive_diffs_state.json"
+SLIDEFLOW_DATA_REL = ".obsidian/plugins/slideflow/data.json"
+ACTIVE_JOBS_REL = "_agents/slideflow_active_jobs.json"
+LOCK_NAME = "slideflow_oral_diffs.lock"
+PRE_CAPTURE_DIR_NAME = "slideflow_oral_pre"
+
+EXCLUDED_PREFIXES = (
+    "_agents/",
+    ".obsidian/",
+    ".git/",
+    ".trash/",
+    "templates/",
+    ".pytest_cache/",
+    ".playwright-mcp/",
+    "virtual:",
+    "scratch:",
+    "~/",
+)
+EXCLUDED_EXACT_LOWER = {
+    "🎯 projets.md",
+}
+
+HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+HR_RE = re.compile(r"^ {0,3}(?:\*\s*\*\s*\*[\*\s]*|-\s*-\s*-[-\s]*|_\s*_\s*_[_\s]*)$")
+LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+WIKILINK_ALIAS_RE = re.compile(r"\[\[([^\]|]+)\|([^\]]+)\]\]")
+WIKILINK_PLAIN_RE = re.compile(r"\[\[([^\]]+)\]\]")
+HIGHLIGHT_MARK_RE = re.compile(r"==([\s\S]*?)==")
+HTML_MARK_RE = re.compile(r"</?mark(?:\s[^>]*)?>", re.IGNORECASE)
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def format_local_ts(iso_str: Optional[str]) -> str:
+    if not iso_str:
+        return "jamais"
+    try:
+        dt_obj = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        local_dt = dt_obj.astimezone()
+        tz_name = local_dt.tzname() or ""
+        return f"{local_dt.strftime('%Y-%m-%d %H:%M')}{(' ' + tz_name) if tz_name else ''}"
+    except Exception:
+        return str(iso_str)[:16]
+
+
+def resolve_vault_root(explicit: Optional[str] = None) -> Path:
+    if explicit and explicit.strip():
+        return Path(explicit.strip()).expanduser().resolve()
+    env_dir = os.environ.get("SLIDEFLOW_VAULT_PATH") or os.environ.get("VOICENOTES_DIR")
+    if env_dir and env_dir.strip():
+        return Path(env_dir.strip()).expanduser().resolve()
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "_agents").is_dir() and (parent / ".obsidian").is_dir():
+            return parent
+    for parent in here.parents:
+        if (parent / "_agents").is_dir():
+            return parent
+    raise RuntimeError("Impossible de localiser la racine du coffre Obsidian (passer --vault).")
+
+
+def normalize_rel_path(rel_path: str) -> str:
+    return rel_path.replace("\\", "/").lstrip("/")
+
+
+def read_slideflow_oral_settings(vault_root: Path) -> Tuple[bool, str]:
+    data_path = vault_root / SLIDEFLOW_DATA_REL
+    if not data_path.is_file():
+        return True, DEFAULT_OUTPUT_REL
+    raw = data_path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return True, DEFAULT_OUTPUT_REL
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Format invalide dans {data_path}: objet JSON attendu.")
+    enabled = parsed.get("oralDiffsEnabled", True) is not False
+    out_raw = parsed.get("oralDiffsFilePath")
+    out_rel = normalize_rel_path(out_raw.strip()) if isinstance(out_raw, str) and out_raw.strip() else DEFAULT_OUTPUT_REL
+    if not out_rel.lower().endswith(".md"):
+        out_rel = DEFAULT_OUTPUT_REL
+    return enabled, out_rel
+
+
+def is_trackable_oral_rel_path(rel_path: str, output_rel: str = DEFAULT_OUTPUT_REL) -> bool:
+    if not rel_path:
+        return False
+    norm = normalize_rel_path(rel_path)
+    lower = norm.lower()
+    if not lower.endswith(".md"):
+        return False
+    if Path(norm).is_absolute() or ":" in norm:
+        return False
+    if lower == normalize_rel_path(output_rel).lower():
+        return False
+    if lower in EXCLUDED_EXACT_LOWER:
+        return False
+    basename = norm.rsplit("/", 1)[-1]
+    if basename.startswith("🤖"):
+        return False
+    for pref in EXCLUDED_PREFIXES:
+        if lower.startswith(pref):
+            return False
+    return True
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return True
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _try_reap_stale_lock(lock_path: Path, stale_s: float) -> bool:
+    try:
+        st = lock_path.stat()
+    except OSError:
+        return True
+    age = time.time() - st.st_mtime
+    if age > stale_s:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return True
+    if age > 1.0:
+        try:
+            raw = lock_path.read_text(encoding="ascii", errors="ignore").strip()
+            pid_str = raw.split()[0] if raw else ""
+            if pid_str.isdigit() and not _is_pid_alive(int(pid_str)):
+                lock_path.unlink(missing_ok=True)
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _unlink_with_retry(path: Path, max_attempts: int = 12) -> None:
+    for attempt in range(max_attempts):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                return
+            time.sleep(min(0.05, 0.01 * (attempt + 1)))
+        except OSError:
+            return
+
+
+@contextmanager
+def oral_diffs_lock(timeout_s: float = 15.0, stale_s: float = 20.0) -> Iterator[None]:
+    lock_path = Path(tempfile.gettempdir()) / LOCK_NAME
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            try:
+                os.write(fd, f"{os.getpid()} {int(time.time() * 1000)}".encode("ascii"))
+            finally:
+                os.close(fd)
+            break
+        except (FileExistsError, PermissionError):
+            if _try_reap_stale_lock(lock_path, stale_s):
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timeout ({timeout_s}s) acquiring lock {lock_path}")
+            time.sleep(0.015)
+    try:
+        yield
+    finally:
+        _unlink_with_retry(lock_path)
+
+
+def _write_and_fsync_temp(tmp_path: Path, text: str) -> None:
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _replace_with_windows_retry(tmp_path: Path, dst_path: Path, max_attempts: int = 15) -> None:
+    for attempt in range(max_attempts):
+        try:
+            os.replace(tmp_path, dst_path)
+            return
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                raise
+            time.sleep(min(0.10, 0.015 * (attempt + 1)))
+
+
+def atomic_write_text_if_changed(dst_path: Path, content: str) -> bool:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if dst_path.is_file():
+        try:
+            existing = dst_path.read_text(encoding="utf-8")
+            if existing == content:
+                return False
+        except OSError:
+            pass
+    nonce = f"{os.getpid()}.{time.time_ns()}.{uuid.uuid4().hex[:6]}"
+    tmp_path = Path(tempfile.gettempdir()) / f".sf_oral_{dst_path.name}.{nonce}.tmp"
+    try:
+        _write_and_fsync_temp(tmp_path, content)
+        try:
+            _replace_with_windows_retry(tmp_path, dst_path)
+            return True
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            tmp_path.unlink(missing_ok=True)
+            tmp_path = dst_path.with_name(f".{dst_path.name}.{nonce}.tmp")
+            _write_and_fsync_temp(tmp_path, content)
+            _replace_with_windows_retry(tmp_path, dst_path)
+            return True
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def load_state_unlocked(state_path: Path, retries: int = 6) -> Dict[str, Any]:
+    if not state_path.exists():
+        return {"version": 1, "lastClearedAt": None, "lastUpdatedAt": None, "notes": {}}
+    last_err: Optional[Exception] = None
+    for attempt in range(max(1, retries)):
+        try:
+            raw = state_path.read_text(encoding="utf-8")
+            if not raw.strip():
+                raise json.JSONDecodeError("Empty oral diffs state during concurrent write", raw, 0)
+            data = json.loads(raw)
+            if not isinstance(data, dict) or not isinstance(data.get("notes"), dict):
+                raise ValueError(f"Format invalide dans {state_path}: dict avec 'notes' attendu.")
+            data.setdefault("version", 1)
+            data.setdefault("lastClearedAt", None)
+            data.setdefault("lastUpdatedAt", None)
+            return data
+        except FileNotFoundError:
+            return {"version": 1, "lastClearedAt": None, "lastUpdatedAt": None, "notes": {}}
+        except (PermissionError, json.JSONDecodeError) as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(min(0.08, 0.02 * (attempt + 1)))
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    return {"version": 1, "lastClearedAt": None, "lastUpdatedAt": None, "notes": {}}
+
+
+def save_state_unlocked(state_path: Path, data: Dict[str, Any]) -> None:
+    payload = json.dumps(data, indent=2, ensure_ascii=False)
+    atomic_write_text_if_changed(state_path, payload)
+
+
+def strip_frontmatter(md: str) -> str:
+    norm = md.replace("\r\n", "\n")
+    return re.sub(r"\A---\n[\s\S]*?\n---(?:\n|$)", "", norm.lstrip("\ufeff"))
+
+
+def strip_wikilinks_to_plain(text: str) -> str:
+    out = WIKILINK_ALIAS_RE.sub(r"\2", text)
+    out = WIKILINK_PLAIN_RE.sub(r"\1", out)
+    return out
+
+
+def normalize_title(title: str) -> str:
+    plain = strip_wikilinks_to_plain(title)
+    plain = unicodedata.normalize("NFKC", plain).lower()
+    plain = re.sub(r"^[0-9.\s\-:#]+", "", plain)
+    plain = re.sub(r"[^\w\s]", " ", plain, flags=re.UNICODE)
+    plain = plain.replace("_", " ")
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return plain
+
+
+def strip_highlights_for_compare(text: str) -> str:
+    cleaned = HIGHLIGHT_MARK_RE.sub(r"\1", text)
+    cleaned = HTML_MARK_RE.sub("", cleaned)
+    return re.sub(r"[ \t]+", " ", cleaned).strip()
+
+
+def split_markdown_into_own_sections(md: str) -> List[Dict[str, Any]]:
+    body = strip_frontmatter(md)
+    lines = body.split("\n")
+    slices: List[Dict[str, Any]] = []
+    cur_level = 0
+    cur_title = ""
+    cur_heading_line = ""
+    cur_lines: List[str] = []
+
+    in_fence_char = ""
+    in_fence_len = 0
+
+    def flush() -> None:
+        own_text = "\n".join(cur_lines).strip()
+        if cur_level == 0 and not own_text:
+            return
+        slices.append({
+            "level": cur_level,
+            "title": cur_title,
+            "displayTitle": strip_wikilinks_to_plain(cur_title).strip() if cur_title else "(Introduction)",
+            "normTitle": normalize_title(cur_title) if cur_title else "__intro__",
+            "headingLine": cur_heading_line,
+            "bodyLines": list(cur_lines),
+            "rawSection": (cur_heading_line + "\n" + "\n".join(cur_lines)).strip() if cur_heading_line else own_text,
+        })
+
+    for line in lines:
+        if not in_fence_char:
+            m_open = FENCE_OPEN_RE.match(line)
+            if m_open and not (m_open.group(1)[0] == "`" and "`" in m_open.group(2)):
+                in_fence_char = m_open.group(1)[0]
+                in_fence_len = len(m_open.group(1))
+                cur_lines.append(line)
+                continue
+        else:
+            if re.match(rf"^ {{0,3}}{re.escape(in_fence_char)}{{{in_fence_len},}}[ \t]*$", line):
+                in_fence_char = ""
+                in_fence_len = 0
+            cur_lines.append(line)
+            continue
+
+        m_head = HEADING_LINE_RE.match(line)
+        if m_head:
+            flush()
+            cur_level = len(m_head.group(1))
+            cur_title = m_head.group(2).strip()
+            cur_heading_line = line
+            cur_lines = []
+        else:
+            cur_lines.append(line)
+
+    flush()
+    return slices
+
+
+def split_section_into_blocks(lines: List[str]) -> List[str]:
+    blocks: List[str] = []
+    buf: List[str] = []
+    in_fence_char = ""
+    in_fence_len = 0
+
+    def flush_buf() -> None:
+        if buf:
+            blk = "\n".join(buf).strip()
+            if blk and not HR_RE.match(blk):
+                blocks.append(blk)
+            buf.clear()
+
+    for line in lines:
+        if in_fence_char:
+            buf.append(line)
+            if re.match(rf"^ {{0,3}}{re.escape(in_fence_char)}{{{in_fence_len},}}[ \t]*$", line):
+                in_fence_char = ""
+                in_fence_len = 0
+                flush_buf()
+            continue
+
+        m_open = FENCE_OPEN_RE.match(line)
+        if m_open and not (m_open.group(1)[0] == "`" and "`" in m_open.group(2)):
+            flush_buf()
+            in_fence_char = m_open.group(1)[0]
+            in_fence_len = len(m_open.group(1))
+            buf.append(line)
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            flush_buf()
+            continue
+
+        if HR_RE.match(stripped):
+            flush_buf()
+            continue
+
+        # Each list item is an atomic block (matching SlideFlow diffEngine.ts)
+        if LIST_ITEM_RE.match(line):
+            flush_buf()
+            blocks.append(line.rstrip())
+            continue
+
+        # Table rows grouped together
+        if stripped.startswith("|") and stripped.endswith("|"):
+            if buf and not (buf[0].strip().startswith("|") and buf[0].strip().endswith("|")):
+                flush_buf()
+            buf.append(line)
+            continue
+
+        if buf and buf[0].strip().startswith("|") and buf[0].strip().endswith("|"):
+            flush_buf()
+
+        buf.append(line)
+
+    flush_buf()
+    return blocks
+
+
+def _significant_words(text: str) -> set[str]:
+    cleaned = re.sub(r"[^\w\s]", " ", strip_wikilinks_to_plain(text).lower(), flags=re.UNICODE)
+    return {w for w in cleaned.split() if len(w) >= 4}
+
+
+def _dice_similarity(a: str, b: str) -> float:
+    sa = _significant_words(a)
+    sb = _significant_words(b)
+    if not sa or not sb:
+        return 0.0
+    return (2.0 * len(sa & sb)) / (len(sa) + len(sb))
+
+
+def _has_positive_token_addition(old_text: str, new_text: str) -> bool:
+    """
+    Returns True iff new_text introduces at least one newly added or rewritten word/token
+    compared to old_text (False for pure deletions of lines, clauses, or words).
+    """
+    o_norm = strip_highlights_for_compare(old_text)
+    n_norm = strip_highlights_for_compare(new_text)
+    if not n_norm or o_norm == n_norm:
+        return False
+    o_tokens = re.findall(r"\S+", o_norm)
+    n_tokens = re.findall(r"\S+", n_norm)
+    sm = difflib.SequenceMatcher(a=o_tokens, b=n_tokens, autojunk=False)
+    for tag, _, _, _, _ in sm.get_opcodes():
+        if tag in ("insert", "replace"):
+            return True
+    return False
+
+
+def _extract_positive_from_replaced_block(old_block: str, new_block: str) -> Optional[str]:
+    """
+    Given a replace pair (old_block, new_block), filters out pure line/word deletions.
+    For multi-line blocks where only some lines were added/modified, returns only the
+    newly added/modified lines (or the full new block for single-line/table/code rewrites).
+    """
+    if not _has_positive_token_addition(old_block, new_block):
+        return None
+    if new_block.startswith("```") or new_block.startswith("~~~") or (
+        new_block.startswith("|") and new_block.endswith("|")
+    ):
+        return new_block
+    o_lines = old_block.splitlines()
+    n_lines = new_block.splitlines()
+    if len(o_lines) <= 1 and len(n_lines) <= 1:
+        return new_block
+    o_keys = [strip_highlights_for_compare(l) for l in o_lines]
+    n_keys = [strip_highlights_for_compare(l) for l in n_lines]
+    sm = difflib.SequenceMatcher(a=o_keys, b=n_keys, autojunk=False)
+    kept: List[str] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "insert":
+            kept.extend(n_lines[j1:j2])
+        elif tag == "replace":
+            old_chunk = "\n".join(o_lines[i1:i2])
+            new_chunk = "\n".join(n_lines[j1:j2])
+            if _has_positive_token_addition(old_chunk, new_chunk):
+                kept.extend(n_lines[j1:j2])
+    out = "\n".join(kept).strip()
+    return out if out else None
+
+
+def extract_positive_section_diffs(baseline_md: str, current_md: str) -> List[Dict[str, Any]]:
+    """
+    Returns ordered list of sections with strictly POSITIVE diffs (added or rewritten blocks).
+    Sections with only deletions or no content changes are excluded completely.
+    """
+    old_slices = split_markdown_into_own_sections(baseline_md)
+    new_slices = split_markdown_into_own_sections(current_md)
+
+    used_old: set[int] = set()
+    matched_old_for_new: Dict[int, int] = {}
+
+    # Pass 1: exact (level, normTitle) match
+    for ni, ns in enumerate(new_slices):
+        for oi, os_ in enumerate(old_slices):
+            if oi in used_old:
+                continue
+            if os_["level"] == ns["level"] and os_["normTitle"] == ns["normTitle"]:
+                matched_old_for_new[ni] = oi
+                used_old.add(oi)
+                break
+
+    # Pass 2: exact normTitle match across heading level changes
+    for ni, ns in enumerate(new_slices):
+        if ni in matched_old_for_new:
+            continue
+        for oi, os_ in enumerate(old_slices):
+            if oi in used_old:
+                continue
+            if os_["normTitle"] == ns["normTitle"]:
+                matched_old_for_new[ni] = oi
+                used_old.add(oi)
+                break
+
+    # Pass 3: best-first greedy body+title word similarity for renamed headings
+    candidates: List[Tuple[float, int, int]] = []
+    for ni, ns in enumerate(new_slices):
+        if ni in matched_old_for_new:
+            continue
+        n_body = "\n".join(ns["bodyLines"])
+        for oi, os_ in enumerate(old_slices):
+            if oi in used_old:
+                continue
+            o_body = "\n".join(os_["bodyLines"])
+            t_sim = _dice_similarity(os_["displayTitle"], ns["displayTitle"])
+            b_sim = _dice_similarity(o_body, n_body)
+            score = 0.45 * t_sim + 0.55 * b_sim if (o_body.strip() and n_body.strip()) else t_sim
+            if score >= 0.48:
+                candidates.append((score, ni, oi))
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    for _, ni, oi in candidates:
+        if ni in matched_old_for_new or oi in used_old:
+            continue
+        matched_old_for_new[ni] = oi
+        used_old.add(oi)
+
+    key_counts: Dict[str, int] = {}
+    results: List[Dict[str, Any]] = []
+
+    for ni, ns in enumerate(new_slices):
+        base_key = f"h{ns['level']}:{ns['normTitle']}"
+        key_counts[base_key] = key_counts.get(base_key, 0) + 1
+        sec_key = base_key if key_counts[base_key] == 1 else f"{base_key}#{key_counts[base_key]}"
+
+        new_blocks = split_section_into_blocks(ns["bodyLines"])
+        oi = matched_old_for_new.get(ni)
+
+        positive_blocks: List[str] = []
+        heading_added = False
+
+        if oi is None:
+            # Brand-new section: skip bare empty-body H1/parent wrappers unless they carry a link or body
+            positive_blocks = list(new_blocks)
+            if not positive_blocks:
+                heading_added = bool(ns["level"] >= 2 and "[[" in ns["title"])
+        else:
+            os_ = old_slices[oi]
+            old_blocks = split_section_into_blocks(os_["bodyLines"])
+            old_keys = [strip_highlights_for_compare(b) for b in old_blocks]
+            new_keys = [strip_highlights_for_compare(b) for b in new_blocks]
+            sm = difflib.SequenceMatcher(a=old_keys, b=new_keys, autojunk=False)
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag == "insert":
+                    positive_blocks.extend(new_blocks[j1:j2])
+                elif tag == "replace":
+                    # Emit ONLY truly added/rewritten blocks (skip pure line/word deletions!)
+                    old_sub_blocks = old_blocks[i1:i2]
+                    old_sub_keys = old_keys[i1:i2]
+                    for idx, blk in enumerate(new_blocks[j1:j2]):
+                        n_key = new_keys[j1 + idx]
+                        if idx < len(old_sub_keys):
+                            if n_key == old_sub_keys[idx]:
+                                continue
+                            pos_part = _extract_positive_from_replaced_block(old_sub_blocks[idx], blk)
+                            if pos_part:
+                                positive_blocks.append(pos_part)
+                        else:
+                            # Extra new block in replace range: check against whole old slice to avoid pure subset
+                            if _has_positive_token_addition("\n".join(old_sub_blocks), blk):
+                                positive_blocks.append(blk)
+
+            old_t_clean = strip_highlights_for_compare(os_["displayTitle"])
+            new_t_clean = strip_highlights_for_compare(ns["displayTitle"])
+            if new_t_clean and new_t_clean != old_t_clean and not positive_blocks and not new_blocks:
+                heading_added = True
+
+        if not positive_blocks and not heading_added:
+            continue
+
+        pos_md = "\n\n".join(positive_blocks).strip()
+        if not pos_md and heading_added:
+            pos_md = f"*(Nouvelle section ajoutée : {ns['displayTitle']})*"
+
+        results.append({
+            "sectionKey": sec_key,
+            "level": ns["level"],
+            "heading": ns["displayTitle"],
+            "rawTitle": ns["title"],
+            "normTitle": ns["normTitle"],
+            "positiveMarkdown": pos_md,
+            "order": ni,
+        })
+
+    return results
+
+
+def _pre_capture_path(vault_root: Path, rel_path: str) -> Path:
+    h = hashlib.sha256(f"{str(vault_root).lower()}|{normalize_rel_path(rel_path).lower()}".encode("utf-8")).hexdigest()[:24]
+    return Path(tempfile.gettempdir()) / PRE_CAPTURE_DIR_NAME / f"{h}.json"
+
+
+def detect_active_source(vault_root: Path) -> str:
+    jobs_path = vault_root / ACTIVE_JOBS_REL
+    if not jobs_path.is_file():
+        return "autonomous"
+    try:
+        raw = jobs_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return "autonomous"
+        data = json.loads(raw)
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, list):
+            return "autonomous"
+        conv_id = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+        running = [j for j in jobs if isinstance(j, dict) and j.get("status") == "running"]
+        if conv_id:
+            for j in running:
+                if str(j.get("conversationId") or "").strip() == conv_id:
+                    src = str(j.get("source") or "").strip()
+                    if src:
+                        return src
+        sources = {str(j.get("source") or "").strip() for j in running if j.get("source")}
+        if len(sources) == 1:
+            return next(iter(sources))
+        if "dream_inbox" in sources:
+            return "dream_inbox"
+        if "script_watcher" in sources:
+            return "script_watcher"
+    except Exception:
+        pass
+    return "autonomous"
+
+
+def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
+    notes_map: Dict[str, Any] = state.get("notes") or {}
+    sorted_notes = sorted(
+        notes_map.values(),
+        key=lambda n: str(n.get("updatedAt") or ""),
+        reverse=True,
+    )
+    total_notes = len(sorted_notes)
+    total_sections = sum(len((n.get("sections") or {})) for n in sorted_notes)
+    updated_label = format_local_ts(state.get("lastUpdatedAt") or utc_now_iso())
+    cleared_label = format_local_ts(state.get("lastClearedAt"))
+
+    lines: List[str] = [
+        "# Diffs Positives Non Lues (Oral / Gemini)",
+        "",
+        (
+            f"> Dernière mise à jour : {updated_label} · Dernier marquage lu (oral) : {cleared_label} · "
+            f"{total_notes} note(s) · {total_sections} section(s)"
+        ),
+        "",
+    ]
+
+    if total_notes == 0:
+        lines.append("Aucune nouvelle diff positive non lue pour le moment.")
+        lines.append("")
+        return "\n".join(lines)
+
+    lines.append("## Sommaire")
+    for note in sorted_notes:
+        sec_map = note.get("sections") or {}
+        n_title = note.get("noteTitle") or Path(note.get("notePath") or "").stem
+        n_path = note.get("notePath") or ""
+        n_upd = format_local_ts(note.get("updatedAt"))
+        lines.append(f"- **{n_title}** ({n_path}) — {len(sec_map)} section(s) · {n_upd}")
+
+    lines.append("")
+    lines.append("---")
+
+    for note in sorted_notes:
+        n_title = note.get("noteTitle") or Path(note.get("notePath") or "").stem
+        n_path = note.get("notePath") or ""
+        n_upd = format_local_ts(note.get("updatedAt"))
+        sec_list = sorted(
+            (note.get("sections") or {}).values(),
+            key=lambda s: (int(s.get("order", 0)), str(s.get("sectionKey") or "")),
+        )
+        sources = sorted({str(s.get("source") or "autonomous") for s in sec_list})
+        src_str = ", ".join(sources)
+
+        lines.append("")
+        lines.append(f"## {n_title}")
+        lines.append(f"*Note : {n_path} · Dernière modif : {n_upd} · Origine : {src_str}*")
+        for sec in sec_list:
+            heading = str(sec.get("heading") or "(Introduction)").strip()
+            pos_md = str(sec.get("positiveMarkdown") or "").strip()
+            lines.append("")
+            lines.append(f"### {heading}")
+            if pos_md:
+                lines.append(pos_md)
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def capture_pre_edit(vault_root: Path, rel_path: str, abs_path: Path) -> bool:
+    enabled, output_rel = read_slideflow_oral_settings(vault_root)
+    if not enabled:
+        return False
+    norm = normalize_rel_path(rel_path)
+    if not is_trackable_oral_rel_path(norm, output_rel):
+        return False
+
+    state_path = vault_root / STATE_REL
+    # Fast read-only check: if note is already tracked in oral state, keep its original baseline untouched!
+    if state_path.is_file():
+        try:
+            state = load_state_unlocked(state_path)
+            if norm in state.get("notes", {}):
+                return False
+        except Exception:
+            pass
+
+    baseline_text = abs_path.read_text(encoding="utf-8", errors="replace") if abs_path.is_file() else ""
+    pre_path = _pre_capture_path(vault_root, norm)
+    pre_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "relPath": norm,
+        "baseline": baseline_text,
+        "capturedAt": utc_now_iso(),
+    }, ensure_ascii=False)
+    atomic_write_text_if_changed(pre_path, payload)
+    return True
+
+
+def record_post_edit(
+    vault_root: Path,
+    rel_path: str,
+    abs_path: Path,
+    source: Optional[str] = None,
+) -> Dict[str, Any]:
+    enabled, output_rel = read_slideflow_oral_settings(vault_root)
+    if not enabled:
+        return {"updated": False, "reason": "disabled"}
+    norm = normalize_rel_path(rel_path)
+    if not is_trackable_oral_rel_path(norm, output_rel):
+        return {"updated": False, "reason": "excluded"}
+
+    state_path = vault_root / STATE_REL
+    output_path = vault_root / output_rel
+    pre_path = _pre_capture_path(vault_root, norm)
+    eff_source = (source or "").strip() or detect_active_source(vault_root)
+
+    with oral_diffs_lock():
+        state = load_state_unlocked(state_path)
+        notes = state["notes"]
+        existing_entry = notes.get(norm)
+
+        pre_baseline: Optional[str] = None
+        if existing_entry is not None:
+            pre_baseline = str(existing_entry.get("baseline") or "")
+            _unlink_with_retry(pre_path)
+        elif pre_path.is_file():
+            try:
+                pre_obj = json.loads(pre_path.read_text(encoding="utf-8"))
+                if isinstance(pre_obj, dict) and isinstance(pre_obj.get("baseline"), str):
+                    pre_baseline = pre_obj["baseline"]
+            finally:
+                _unlink_with_retry(pre_path)
+        else:
+            # No pre-capture and not already tracked: do not dump pre-existing untouched note
+            return {"updated": False, "reason": "no_pre_capture"}
+
+        if not abs_path.is_file():
+            # File deleted -> no positive diffs; purge if it was tracked
+            if existing_entry is not None:
+                del notes[norm]
+                state["lastUpdatedAt"] = utc_now_iso()
+                save_state_unlocked(state_path, state)
+                atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+                return {"updated": True, "action": "purged_deleted_note", "notePath": norm}
+            return {"updated": False, "reason": "deleted_note_no_positive_diff"}
+
+        disk_text = abs_path.read_text(encoding="utf-8", errors="replace")
+        if strip_frontmatter(disk_text).strip() == strip_frontmatter(pre_baseline).strip():
+            if existing_entry is not None:
+                del notes[norm]
+                state["lastUpdatedAt"] = utc_now_iso()
+                save_state_unlocked(state_path, state)
+                atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+                return {"updated": True, "action": "reverted_to_baseline", "notePath": norm}
+            return {"updated": False, "reason": "no_body_change"}
+
+        pos_sections = extract_positive_section_diffs(pre_baseline, disk_text)
+        if not pos_sections:
+            # Pure deletions only -> strictly positive diffs only!
+            if existing_entry is not None:
+                del notes[norm]
+                state["lastUpdatedAt"] = utc_now_iso()
+                save_state_unlocked(state_path, state)
+                atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+                return {"updated": True, "action": "only_deletions_remaining", "notePath": norm}
+            return {"updated": False, "reason": "deletions_only"}
+
+        now_iso = utc_now_iso()
+        prev_sections: Dict[str, Any] = (existing_entry.get("sections") or {}) if existing_entry else {}
+        merged_sections: Dict[str, Any] = {}
+        any_section_changed = existing_entry is None or len(prev_sections) != len(pos_sections)
+
+        for sec in pos_sections:
+            sk = sec["sectionKey"]
+            prev = prev_sections.get(sk)
+            if (
+                prev
+                and prev.get("positiveMarkdown") == sec["positiveMarkdown"]
+                and prev.get("heading") == sec["heading"]
+            ):
+                merged_sections[sk] = {
+                    **prev,
+                    "order": sec["order"],
+                }
+            else:
+                any_section_changed = True
+                merged_sections[sk] = {
+                    "sectionKey": sk,
+                    "level": sec["level"],
+                    "heading": sec["heading"],
+                    "rawTitle": sec["rawTitle"],
+                    "normTitle": sec["normTitle"],
+                    "positiveMarkdown": sec["positiveMarkdown"],
+                    "order": sec["order"],
+                    "updatedAt": now_iso,
+                    "source": eff_source,
+                }
+
+        if not any_section_changed:
+            return {"updated": False, "reason": "positive_diffs_unchanged"}
+
+        notes[norm] = {
+            "notePath": norm,
+            "noteTitle": Path(norm).stem,
+            "baseline": pre_baseline,
+            "updatedAt": now_iso,
+            "sections": merged_sections,
+        }
+        state["lastUpdatedAt"] = now_iso
+        save_state_unlocked(state_path, state)
+        md_content = render_oral_positive_diffs_markdown(state)
+        atomic_write_text_if_changed(output_path, md_content)
+        return {
+            "updated": True,
+            "action": "accumulated_or_updated",
+            "notePath": norm,
+            "sectionCount": len(merged_sections),
+            "outputPath": output_rel,
+        }
+
+
+def _resolve_note_keys(notes_map: Dict[str, Any], queries: List[str], ignore_missing: bool) -> List[str]:
+    matched: List[str] = []
+    seen: set[str] = set()
+    all_keys = list(notes_map.keys())
+    for raw_q in queries:
+        q = normalize_rel_path(raw_q.strip())
+        if not q:
+            continue
+        q_low = q.lower()
+        q_stem = q_low[:-3] if q_low.endswith(".md") else q_low
+
+        # 1. Exact relative path
+        exact = [k for k in all_keys if k.lower() == q_low]
+        # 2. Exact stem / basename match
+        if not exact:
+            exact = [k for k in all_keys if Path(k).stem.lower() == q_stem or Path(k).name.lower() == q_low]
+        # 3. Substring match
+        if not exact:
+            exact = [k for k in all_keys if q_stem in k.lower()]
+
+        if not exact:
+            if ignore_missing:
+                continue
+            raise ValueError(f"Aucune note non lue ne correspond à '{raw_q}' dans {STATE_REL}.")
+        if len(exact) > 1:
+            raise ValueError(f"Cible ambiguë '{raw_q}' : correspond à {exact}. Préciser le chemin exact.")
+        k = exact[0]
+        if k not in seen:
+            seen.add(k)
+            matched.append(k)
+    return matched
+
+
+def _splice_section_into_baseline(baseline_md: str, disk_md: str, target_norm_title: str) -> str:
+    """
+    Replaces or inserts the matched section from disk_md into baseline_md so that
+    ONLY that section becomes clean while all other unread sections remain dirty.
+    """
+    new_slices = split_markdown_into_own_sections(disk_md)
+    target_new = next((s for s in new_slices if s["normTitle"] == target_norm_title), None)
+    if target_new is None:
+        return baseline_md
+
+    old_slices = split_markdown_into_own_sections(baseline_md)
+    replaced = False
+    rebuilt: List[str] = []
+    for os_ in old_slices:
+        if not replaced and os_["normTitle"] == target_norm_title:
+            rebuilt.append(target_new["rawSection"])
+            replaced = True
+        else:
+            rebuilt.append(os_["rawSection"])
+    if not replaced:
+        rebuilt.append(target_new["rawSection"])
+    return "\n\n".join(part for part in rebuilt if part.strip()) + "\n"
+
+
+def cmd_mark_read(
+    vault_root: Path,
+    mark_all: bool,
+    note_queries: List[str],
+    section_query: Optional[str],
+    ignore_missing: bool,
+) -> Dict[str, Any]:
+    _, output_rel = read_slideflow_oral_settings(vault_root)
+    state_path = vault_root / STATE_REL
+    output_path = vault_root / output_rel
+
+    if not mark_all and not note_queries:
+        raise ValueError("Spécifier --all ou au moins un --note <chemin_ou_titre>.")
+
+    with oral_diffs_lock():
+        state = load_state_unlocked(state_path)
+        notes = state["notes"]
+        now_iso = utc_now_iso()
+        cleared_notes: List[str] = []
+        cleared_sections: List[str] = []
+
+        if mark_all:
+            cleared_notes = sorted(notes.keys())
+            state["notes"] = {}
+            state["lastClearedAt"] = now_iso
+            state["lastUpdatedAt"] = now_iso
+        else:
+            keys = _resolve_note_keys(notes, note_queries, ignore_missing=ignore_missing)
+            for k in keys:
+                if section_query and section_query.strip():
+                    sq = normalize_title(section_query.strip())
+                    entry = notes[k]
+                    sec_map = entry.get("sections") or {}
+                    sec_matches = [
+                        (sk, sv)
+                        for sk, sv in sec_map.items()
+                        if sq in normalize_title(str(sv.get("heading") or "")) or sq in sk.lower()
+                    ]
+                    if not sec_matches:
+                        if ignore_missing:
+                            continue
+                        raise ValueError(f"Aucune section non lue correspondant à '{section_query}' dans {k}.")
+                    abs_note = vault_root / k
+                    disk_md = abs_note.read_text(encoding="utf-8", errors="replace") if abs_note.is_file() else ""
+                    new_base = str(entry.get("baseline") or "")
+                    for sk, sv in sec_matches:
+                        norm_t = str(sv.get("normTitle") or "") or normalize_title(str(sv.get("rawTitle") or sv.get("heading") or ""))
+                        new_base = _splice_section_into_baseline(new_base, disk_md, norm_t)
+                        cleared_sections.append(f"{k} :: {sv.get('heading')}")
+                    remaining = extract_positive_section_diffs(new_base, disk_md) if disk_md else []
+                    if not remaining:
+                        del notes[k]
+                        cleared_notes.append(k)
+                    else:
+                        entry["baseline"] = new_base
+                        old_secs = entry.get("sections") or {}
+                        entry["sections"] = {
+                            s["sectionKey"]: {
+                                **(old_secs.get(s["sectionKey"]) or {}),
+                                "sectionKey": s["sectionKey"],
+                                "level": s["level"],
+                                "heading": s["heading"],
+                                "rawTitle": s["rawTitle"],
+                                "normTitle": s["normTitle"],
+                                "positiveMarkdown": s["positiveMarkdown"],
+                                "order": s["order"],
+                                "updatedAt": (old_secs.get(s["sectionKey"]) or {}).get("updatedAt") or now_iso,
+                                "source": (old_secs.get(s["sectionKey"]) or {}).get("source") or "autonomous",
+                            }
+                            for s in remaining
+                        }
+                        entry["updatedAt"] = now_iso
+                else:
+                    del notes[k]
+                    cleared_notes.append(k)
+            if cleared_notes or cleared_sections:
+                state["lastClearedAt"] = now_iso
+                state["lastUpdatedAt"] = now_iso
+
+        save_state_unlocked(state_path, state)
+        atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+        return {
+            "status": "OK",
+            "clearedNotes": cleared_notes,
+            "clearedSections": cleared_sections,
+            "remainingNotes": len(state["notes"]),
+            "remainingSections": sum(len((n.get("sections") or {})) for n in state["notes"].values()),
+            "outputPath": output_rel,
+        }
+
+
+def cmd_rebuild(vault_root: Path) -> Dict[str, Any]:
+    enabled, output_rel = read_slideflow_oral_settings(vault_root)
+    state_path = vault_root / STATE_REL
+    output_path = vault_root / output_rel
+
+    with oral_diffs_lock():
+        state = load_state_unlocked(state_path)
+        notes = state["notes"]
+        now_iso = utc_now_iso()
+        for k in list(notes.keys()):
+            abs_p = vault_root / k
+            if not abs_p.is_file():
+                del notes[k]
+                continue
+            disk_md = abs_p.read_text(encoding="utf-8", errors="replace")
+            base_md = str(notes[k].get("baseline") or "")
+            pos = extract_positive_section_diffs(base_md, disk_md)
+            if not pos:
+                del notes[k]
+                continue
+            prev_secs = notes[k].get("sections") or {}
+            notes[k]["sections"] = {
+                s["sectionKey"]: {
+                    "sectionKey": s["sectionKey"],
+                    "level": s["level"],
+                    "heading": s["heading"],
+                    "rawTitle": s["rawTitle"],
+                    "normTitle": s["normTitle"],
+                    "positiveMarkdown": s["positiveMarkdown"],
+                    "order": s["order"],
+                    "updatedAt": (prev_secs.get(s["sectionKey"]) or {}).get("updatedAt") or now_iso,
+                    "source": (prev_secs.get(s["sectionKey"]) or {}).get("source") or "autonomous",
+                }
+                for s in pos
+            }
+        state["lastUpdatedAt"] = now_iso
+        save_state_unlocked(state_path, state)
+        atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+        return {
+            "status": "OK",
+            "enabled": enabled,
+            "outputPath": output_rel,
+            "noteCount": len(notes),
+            "sectionCount": sum(len((n.get("sections") or {})) for n in notes.values()),
+        }
+
+
+def cmd_ensure(vault_root: Path) -> Dict[str, Any]:
+    enabled, output_rel = read_slideflow_oral_settings(vault_root)
+    state_path = vault_root / STATE_REL
+    output_path = vault_root / output_rel
+    if not enabled:
+        return {"status": "DISABLED", "outputPath": output_rel}
+    with oral_diffs_lock():
+        state = load_state_unlocked(state_path)
+        if not state_path.exists():
+            save_state_unlocked(state_path, state)
+        if not output_path.exists():
+            atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+        return {
+            "status": "OK",
+            "outputPath": output_rel,
+            "noteCount": len(state["notes"]),
+            "sectionCount": sum(len((n.get("sections") or {})) for n in state["notes"].values()),
+        }
+
+
+def cmd_status(vault_root: Path) -> Dict[str, Any]:
+    enabled, output_rel = read_slideflow_oral_settings(vault_root)
+    state_path = vault_root / STATE_REL
+    state = load_state_unlocked(state_path)
+    notes_list = sorted(
+        (
+            {
+                "notePath": k,
+                "noteTitle": v.get("noteTitle") or Path(k).stem,
+                "sectionCount": len(v.get("sections") or {}),
+                "sections": [s.get("heading") for s in sorted((v.get("sections") or {}).values(), key=lambda x: int(x.get("order", 0)))],
+                "updatedAt": v.get("updatedAt"),
+            }
+            for k, v in (state.get("notes") or {}).items()
+        ),
+        key=lambda x: str(x.get("updatedAt") or ""),
+        reverse=True,
+    )
+    return {
+        "version": VERSION,
+        "enabled": enabled,
+        "outputPath": output_rel,
+        "outputExists": (vault_root / output_rel).is_file(),
+        "noteCount": len(notes_list),
+        "sectionCount": sum(n["sectionCount"] for n in notes_list),
+        "lastUpdatedAt": state.get("lastUpdatedAt"),
+        "lastClearedAt": state.get("lastClearedAt"),
+        "notes": notes_list,
+    }
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+    parser = argparse.ArgumentParser(
+        description="SlideFlow Oral Positive Diffs CLI (single Gemini Sync Markdown file)"
+    )
+    parser.add_argument("--vault", default=None, help="Optional Obsidian vault root path")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Show unread oral positive diffs summary")
+    p_status.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    sub.add_parser("ensure", help="Ensure single Oral Positive Diffs file exists without clearing")
+    sub.add_parser("rebuild", help="Recompute positive diffs for tracked notes and rewrite file")
+
+    p_mark = sub.add_parser("mark-read", help="Mark oral positive diffs as read (oral-only clearing)")
+    p_mark.add_argument("--all", action="store_true", dest="mark_all", help="Clear all unread oral diffs")
+    p_mark.add_argument("--note", action="append", default=[], help="Note path or title to mark as read (repeatable)")
+    p_mark.add_argument("--section", default=None, help="Optional section title filter (with --note)")
+    p_mark.add_argument("--ignore-missing", action="store_true", help="Do not fail if note/section is already clean")
+
+    p_pre = sub.add_parser("capture-pre", help="Capture pre-edit baseline in temp (called by PreToolUse hook)")
+    p_pre.add_argument("--path", required=True, help="Vault-relative or absolute .md file path")
+
+    p_post = sub.add_parser("record-post", help="Record post-edit positive diffs (called by PostToolUse hook)")
+    p_post.add_argument("--path", required=True, help="Vault-relative or absolute .md file path")
+    p_post.add_argument("--source", default=None, help="Optional source tag (dream_inbox, script_watcher, review, autonomous)")
+
+    args = parser.parse_args()
+    vault_root = resolve_vault_root(args.vault)
+
+    if args.command == "status":
+        res = cmd_status(vault_root)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "ensure":
+        res = cmd_ensure(vault_root)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.command == "rebuild":
+        res = cmd_rebuild(vault_root)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.command == "mark-read":
+        res = cmd_mark_read(
+            vault_root,
+            mark_all=bool(args.mark_all),
+            note_queries=list(args.note or []),
+            section_query=args.section,
+            ignore_missing=bool(args.ignore_missing),
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.command in ("capture-pre", "record-post"):
+        cand = Path(args.path)
+        abs_p = cand.resolve() if cand.is_absolute() else (vault_root / cand).resolve()
+        rel_p = abs_p.relative_to(vault_root).as_posix()
+        if args.command == "capture-pre":
+            captured = capture_pre_edit(vault_root, rel_p, abs_p)
+            print(json.dumps({"captured": captured, "relPath": rel_p}, ensure_ascii=False))
+            return 0
+        res = record_post_edit(vault_root, rel_p, abs_p, source=args.source)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

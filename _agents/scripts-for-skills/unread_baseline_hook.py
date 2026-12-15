@@ -72,6 +72,7 @@ SHELL_TOOLS = {
 SELF_MANAGED_SCRIPTS = (
     "project_memory_cli.py",
     "unread_baseline_hook.py",
+    "oral_positive_diffs.py",
     "latex_to_markdown.py",
     "pdf_to_markdown.py",
 )
@@ -656,6 +657,47 @@ def handle_post_tool_use(
             save_baselines(baselines_path, data)
 
 
+_ORAL_DIFFS_MOD_CACHE: Any = None
+_ORAL_DIFFS_MOD_LOADED = False
+
+
+def _load_oral_diffs_module(vault_root: Path) -> Any:
+    global _ORAL_DIFFS_MOD_CACHE, _ORAL_DIFFS_MOD_LOADED
+    if _ORAL_DIFFS_MOD_LOADED:
+        return _ORAL_DIFFS_MOD_CACHE
+    _ORAL_DIFFS_MOD_LOADED = True
+    candidates = [
+        Path(__file__).resolve().with_name("oral_positive_diffs.py"),
+        (vault_root / ".obsidian" / "plugins" / "slideflow" / "oral_positive_diffs.py").resolve(),
+    ]
+    script_path = next((p for p in candidates if p.is_file()), None)
+    if script_path is None:
+        return None
+    spec = importlib.util.spec_from_file_location("_sf_oral_positive_diffs", str(script_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Impossible de charger le module {script_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _ORAL_DIFFS_MOD_CACHE = mod
+    return mod
+
+
+def _sync_oral_positive_diffs(
+    vault_root: Path, event_name: str, targets: List[Tuple[str, Path]]
+) -> None:
+    md_targets = [(rel, abs_p) for rel, abs_p in targets if rel.lower().endswith(".md")]
+    if not md_targets:
+        return
+    oral_mod = _load_oral_diffs_module(vault_root)
+    if oral_mod is None:
+        return
+    for rel_path, abs_path in md_targets:
+        if event_name == "PreToolUse":
+            oral_mod.capture_pre_edit(vault_root, rel_path, abs_path)
+        elif event_name == "PostToolUse":
+            oral_mod.record_post_edit(vault_root, rel_path, abs_path)
+
+
 def main() -> int:
     raw_stdin = sys.stdin.read()
     if not raw_stdin.strip():
@@ -671,11 +713,13 @@ def main() -> int:
 
     if event_name == "PreToolUse":
         handle_pre_tool_use(vault_root, tool_name, targets, allow_new_file)
+        _sync_oral_positive_diffs(vault_root, "PreToolUse", targets)
         print(json.dumps({"decision": "allow"} if is_antigravity else {}))
         return 0
 
     if event_name == "PostToolUse":
         handle_post_tool_use(vault_root, targets)
+        _sync_oral_positive_diffs(vault_root, "PostToolUse", targets)
         print("{}")
         return 0
 
