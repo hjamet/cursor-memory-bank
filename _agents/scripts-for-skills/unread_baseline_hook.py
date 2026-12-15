@@ -699,7 +699,13 @@ def _sync_oral_positive_diffs(
 
 
 def main() -> int:
-    raw_stdin = sys.stdin.read()
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    raw_bytes = sys.stdin.buffer.read()
+    raw_stdin = raw_bytes.decode("utf-8", errors="replace")
     if not raw_stdin.strip():
         print(json.dumps({"decision": "allow"}))
         return 0

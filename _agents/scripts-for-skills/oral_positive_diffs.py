@@ -83,8 +83,7 @@ def format_local_ts(iso_str: Optional[str]) -> str:
     try:
         dt_obj = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
         local_dt = dt_obj.astimezone()
-        tz_name = local_dt.tzname() or ""
-        return f"{local_dt.strftime('%Y-%m-%d %H:%M')}{(' ' + tz_name) if tz_name else ''}"
+        return local_dt.strftime("%Y-%m-%d %H:%M")
     except Exception:
         return str(iso_str)[:16]
 
