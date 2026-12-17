@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# SLIDEFLOW_ORAL_DIFFS_VERSION=2.33.0
+# SLIDEFLOW_ORAL_DIFFS_VERSION=2.35.0
 """
-oral_positive_diffs.py (v2.33.0) — Single source of truth for SlideFlow's
+oral_positive_diffs.py (v2.35.0) — Single source of truth for SlideFlow's
 Oral Positive Diffs feed (`_agents/Oral Positive Diffs.md`), automatically mirrored to Google Drive
 by Gemini Sync for voice/oral consultation.
 
@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "2.33.0"
+VERSION = "2.35.0"
 DEFAULT_OUTPUT_REL = "_agents/Oral Positive Diffs.md"
 STATE_REL = "_agents/oral_positive_diffs_state.json"
 SLIDEFLOW_DATA_REL = ".obsidian/plugins/slideflow/data.json"
@@ -688,6 +688,33 @@ def detect_active_source(vault_root: Path) -> str:
     return "autonomous"
 
 
+def compute_diff_id(note_path: str, section_key: str, heading: str, positive_markdown: str) -> str:
+    """
+    Deterministic content-anchored short unique ID (`diff_<10hex>`) bound to the exact
+    `(notePath, sectionKey, heading, positiveMarkdown)` tuple. Any subsequent edit to the
+    section changes the ID so stale `[DIFF_VALIDATIONS]` entries never silently clear new edits.
+    """
+    canonical = "\x1f".join([
+        normalize_rel_path(note_path).lower(),
+        str(section_key or "").strip().lower(),
+        str(heading or "").strip(),
+        str(positive_markdown or "").replace("\r\n", "\n").strip(),
+    ])
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10]
+    return f"diff_{digest}"
+
+
+def _ensure_section_diff_id(note_path: str, sec: Dict[str, Any]) -> str:
+    computed = compute_diff_id(
+        note_path,
+        str(sec.get("sectionKey") or ""),
+        str(sec.get("heading") or "(Introduction)"),
+        str(sec.get("positiveMarkdown") or ""),
+    )
+    sec["diffId"] = computed
+    return computed
+
+
 def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
     notes_map: Dict[str, Any] = state.get("notes") or {}
     sorted_notes = sorted(
@@ -704,8 +731,9 @@ def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
         "# Diffs Positives Non Lues (Oral / Gemini)",
         "",
         (
-            f"> Dernière mise à jour : {updated_label} · Dernier marquage lu (oral) : {cleared_label} · "
-            f"{total_notes} note(s) · {total_sections} section(s)"
+            f"> Dernière mise à jour : {updated_label} · Dernier marquage lu : {cleared_label} · "
+            f"{total_notes} note(s) · {total_sections} section(s) · "
+            f"Identifiants ancrés sur le contenu (`[ID: diff_...]`) pour validation déterministe `[DIFF_VALIDATIONS]`"
         ),
         "",
     ]
@@ -743,8 +771,9 @@ def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
         for sec in sec_list:
             heading = str(sec.get("heading") or "(Introduction)").strip()
             pos_md = str(sec.get("positiveMarkdown") or "").strip()
+            diff_id = _ensure_section_diff_id(n_path, sec)
             lines.append("")
-            lines.append(f"### {heading}")
+            lines.append(f"### {heading} [ID: {diff_id}]")
             if pos_md:
                 lines.append(pos_md)
 
@@ -859,19 +888,23 @@ def record_post_edit(
         for sec in pos_sections:
             sk = sec["sectionKey"]
             prev = prev_sections.get(sk)
+            diff_id = compute_diff_id(norm, sk, sec["heading"], sec["positiveMarkdown"])
             if (
                 prev
                 and prev.get("positiveMarkdown") == sec["positiveMarkdown"]
                 and prev.get("heading") == sec["heading"]
+                and prev.get("diffId") == diff_id
             ):
                 merged_sections[sk] = {
                     **prev,
+                    "diffId": diff_id,
                     "order": sec["order"],
                 }
             else:
                 any_section_changed = True
                 merged_sections[sk] = {
                     "sectionKey": sk,
+                    "diffId": diff_id,
                     "level": sec["level"],
                     "heading": sec["heading"],
                     "rawTitle": sec["rawTitle"],
@@ -938,36 +971,137 @@ def _resolve_note_keys(notes_map: Dict[str, Any], queries: List[str], ignore_mis
     return matched
 
 
-def _splice_section_into_baseline(baseline_md: str, disk_md: str, target_norm_title: str) -> str:
+def _parse_section_key_occurrence(section_key: str) -> int:
+    m = re.search(r"#(\d+)$", str(section_key or ""))
+    return int(m.group(1)) if m else 1
+
+
+def _splice_section_into_baseline(
+    baseline_md: str,
+    disk_md: str,
+    target_norm_title: str,
+    target_level: Optional[int] = None,
+    target_occ: int = 1,
+) -> str:
     """
-    Replaces or inserts the matched section from disk_md into baseline_md so that
+    Replaces, inserts, or removes the matched section from disk_md into baseline_md so that
     ONLY that section becomes clean while all other unread sections remain dirty.
     """
     new_slices = split_markdown_into_own_sections(disk_md)
-    target_new = next((s for s in new_slices if s["normTitle"] == target_norm_title), None)
+    occ_seen = 0
+    target_new: Optional[Dict[str, Any]] = None
+    for s in new_slices:
+        if s["normTitle"] == target_norm_title and (target_level is None or s["level"] == target_level):
+            occ_seen += 1
+            if occ_seen == target_occ:
+                target_new = s
+                break
     if target_new is None:
-        return baseline_md
+        target_new = next((s for s in new_slices if s["normTitle"] == target_norm_title), None)
 
     old_slices = split_markdown_into_own_sections(baseline_md)
     replaced = False
     rebuilt: List[str] = []
+    old_occ_seen = 0
     for os_ in old_slices:
-        if not replaced and os_["normTitle"] == target_norm_title:
-            rebuilt.append(target_new["rawSection"])
-            replaced = True
-        else:
-            rebuilt.append(os_["rawSection"])
+        matches_exact = os_["normTitle"] == target_norm_title and (
+            target_level is None or os_["level"] == target_level
+        )
+        if not replaced and matches_exact:
+            old_occ_seen += 1
+            if old_occ_seen == target_occ:
+                if target_new is not None:
+                    rebuilt.append(target_new["rawSection"])
+                replaced = True
+                continue
+        rebuilt.append(os_["rawSection"])
     if not replaced:
+        # Fallback if heading level changed between baseline and disk
+        for idx, os_ in enumerate(old_slices):
+            if os_["normTitle"] == target_norm_title:
+                if target_new is not None:
+                    rebuilt[idx] = target_new["rawSection"]
+                else:
+                    rebuilt[idx] = ""
+                replaced = True
+                break
+    if not replaced and target_new is not None:
         rebuilt.append(target_new["rawSection"])
     return "\n\n".join(part for part in rebuilt if part.strip()) + "\n"
+
+
+def _match_sections_for_queries(
+    sec_map: Dict[str, Any],
+    section_queries: List[str],
+    exact_section: bool,
+) -> List[Tuple[str, Dict[str, Any]]]:
+    matched_keys: set[str] = set()
+    results: List[Tuple[str, Dict[str, Any]]] = []
+    for raw_sq in section_queries:
+        cleaned_raw = str(raw_sq or "").strip()
+        if not cleaned_raw:
+            continue
+        if cleaned_raw.lower() in ("__intro__", "(introduction)", "root"):
+            sq_norm = "__intro__"
+        else:
+            sq_norm = normalize_title(cleaned_raw)
+        if not sq_norm:
+            continue
+
+        # Pass 1: exact normTitle or exact sectionKey match
+        hits = [
+            (sk, sv)
+            for sk, sv in sec_map.items()
+            if str(sv.get("normTitle") or normalize_title(str(sv.get("heading") or ""))) == sq_norm
+            or sk.lower() == cleaned_raw.lower()
+        ]
+        # Pass 2: substring fallback ONLY when exact_section is False
+        if not hits and not exact_section:
+            hits = [
+                (sk, sv)
+                for sk, sv in sec_map.items()
+                if sq_norm in normalize_title(str(sv.get("heading") or "")) or sq_norm in sk.lower()
+            ]
+        for sk, sv in hits:
+            if sk not in matched_keys:
+                matched_keys.add(sk)
+                results.append((sk, sv))
+    return results
+
+
+def _rebuild_note_sections_dict(
+    note_path: str,
+    remaining: List[Dict[str, Any]],
+    old_secs: Dict[str, Any],
+    now_iso: str,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for s in remaining:
+        sk = s["sectionKey"]
+        prev = old_secs.get(sk) or {}
+        out[sk] = {
+            **prev,
+            "sectionKey": sk,
+            "diffId": compute_diff_id(note_path, sk, s["heading"], s["positiveMarkdown"]),
+            "level": s["level"],
+            "heading": s["heading"],
+            "rawTitle": s["rawTitle"],
+            "normTitle": s["normTitle"],
+            "positiveMarkdown": s["positiveMarkdown"],
+            "order": s["order"],
+            "updatedAt": prev.get("updatedAt") or now_iso,
+            "source": prev.get("source") or "autonomous",
+        }
+    return out
 
 
 def cmd_mark_read(
     vault_root: Path,
     mark_all: bool,
     note_queries: List[str],
-    section_query: Optional[str],
+    section_queries: List[str],
     ignore_missing: bool,
+    exact_section: bool = False,
 ) -> Dict[str, Any]:
     _, output_rel = read_slideflow_oral_settings(vault_root)
     state_path = vault_root / STATE_REL
@@ -975,6 +1109,8 @@ def cmd_mark_read(
 
     if not mark_all and not note_queries:
         raise ValueError("Spécifier --all ou au moins un --note <chemin_ou_titre>.")
+
+    cleaned_sections = [s.strip() for s in section_queries if s and s.strip()]
 
     with oral_diffs_lock():
         state = load_state_unlocked(state_path)
@@ -991,25 +1127,28 @@ def cmd_mark_read(
         else:
             keys = _resolve_note_keys(notes, note_queries, ignore_missing=ignore_missing)
             for k in keys:
-                if section_query and section_query.strip():
-                    sq = normalize_title(section_query.strip())
+                if cleaned_sections:
                     entry = notes[k]
                     sec_map = entry.get("sections") or {}
-                    sec_matches = [
-                        (sk, sv)
-                        for sk, sv in sec_map.items()
-                        if sq in normalize_title(str(sv.get("heading") or "")) or sq in sk.lower()
-                    ]
+                    sec_matches = _match_sections_for_queries(sec_map, cleaned_sections, exact_section=exact_section)
                     if not sec_matches:
                         if ignore_missing:
                             continue
-                        raise ValueError(f"Aucune section non lue correspondant à '{section_query}' dans {k}.")
+                        raise ValueError(f"Aucune section non lue correspondant à {cleaned_sections} dans {k}.")
                     abs_note = vault_root / k
                     disk_md = abs_note.read_text(encoding="utf-8", errors="replace") if abs_note.is_file() else ""
                     new_base = str(entry.get("baseline") or "")
                     for sk, sv in sec_matches:
                         norm_t = str(sv.get("normTitle") or "") or normalize_title(str(sv.get("rawTitle") or sv.get("heading") or ""))
-                        new_base = _splice_section_into_baseline(new_base, disk_md, norm_t)
+                        lvl = sv.get("level")
+                        occ = _parse_section_key_occurrence(sk)
+                        new_base = _splice_section_into_baseline(
+                            new_base,
+                            disk_md,
+                            norm_t,
+                            target_level=int(lvl) if isinstance(lvl, int) else None,
+                            target_occ=occ,
+                        )
                         cleared_sections.append(f"{k} :: {sv.get('heading')}")
                     remaining = extract_positive_section_diffs(new_base, disk_md) if disk_md else []
                     if not remaining:
@@ -1017,22 +1156,7 @@ def cmd_mark_read(
                         cleared_notes.append(k)
                     else:
                         entry["baseline"] = new_base
-                        old_secs = entry.get("sections") or {}
-                        entry["sections"] = {
-                            s["sectionKey"]: {
-                                **(old_secs.get(s["sectionKey"]) or {}),
-                                "sectionKey": s["sectionKey"],
-                                "level": s["level"],
-                                "heading": s["heading"],
-                                "rawTitle": s["rawTitle"],
-                                "normTitle": s["normTitle"],
-                                "positiveMarkdown": s["positiveMarkdown"],
-                                "order": s["order"],
-                                "updatedAt": (old_secs.get(s["sectionKey"]) or {}).get("updatedAt") or now_iso,
-                                "source": (old_secs.get(s["sectionKey"]) or {}).get("source") or "autonomous",
-                            }
-                            for s in remaining
-                        }
+                        entry["sections"] = _rebuild_note_sections_dict(k, remaining, entry.get("sections") or {}, now_iso)
                         entry["updatedAt"] = now_iso
                 else:
                     del notes[k]
@@ -1047,6 +1171,136 @@ def cmd_mark_read(
             "status": "OK",
             "clearedNotes": cleared_notes,
             "clearedSections": cleared_sections,
+            "remainingNotes": len(state["notes"]),
+            "remainingSections": sum(len((n.get("sections") or {})) for n in state["notes"].values()),
+            "outputPath": output_rel,
+        }
+
+
+def cmd_validate_ids(
+    vault_root: Path,
+    raw_ids: List[str],
+) -> Dict[str, Any]:
+    """
+    Deterministically marks oral diffs as read ONLY when each requested content-anchored
+    diffId STILL matches the exact live positive diff of that section. If a section was
+    modified after the ID was emitted, its live diffId no longer matches and it stays UNREAD.
+    Never modifies `_agents/unread_baselines.json` (SlideFlow visual diffs remain intact).
+    """
+    _, output_rel = read_slideflow_oral_settings(vault_root)
+    state_path = vault_root / STATE_REL
+    output_path = vault_root / output_rel
+
+    target_ids: List[str] = []
+    seen_req: set[str] = set()
+    for chunk in raw_ids:
+        for tok in re.split(r"[\s,;]+", str(chunk or "").strip()):
+            tid = tok.strip().strip("`").lower()
+            if tid and tid not in seen_req:
+                seen_req.add(tid)
+                target_ids.append(tid)
+
+    if not target_ids:
+        return {
+            "status": "OK",
+            "validatedIds": [],
+            "validatedSections": [],
+            "clearedNotes": [],
+            "staleIds": [],
+            "skippedIds": [],
+            "remainingNotes": 0,
+            "remainingSections": 0,
+            "outputPath": output_rel,
+        }
+
+    target_set = set(target_ids)
+
+    with oral_diffs_lock():
+        state = load_state_unlocked(state_path)
+        notes = state["notes"]
+        now_iso = utc_now_iso()
+
+        validated_ids: List[str] = []
+        validated_sections: List[str] = []
+        cleared_notes: List[str] = []
+        stale_ids: List[str] = []
+        matched_in_state: Dict[str, List[str]] = {}
+
+        for k, entry in list(notes.items()):
+            sec_map = entry.get("sections") or {}
+            note_hits: List[str] = []
+            for sk, sv in sec_map.items():
+                cur_id = _ensure_section_diff_id(k, sv).lower()
+                if cur_id in target_set and cur_id not in note_hits:
+                    note_hits.append(cur_id)
+            if note_hits:
+                matched_in_state[k] = note_hits
+
+        for k, req_ids_for_note in matched_in_state.items():
+            entry = notes.get(k)
+            if not entry:
+                continue
+            abs_note = vault_root / k
+            if not abs_note.is_file():
+                del notes[k]
+                cleared_notes.append(k)
+                validated_ids.extend(req_ids_for_note)
+                continue
+
+            disk_md = abs_note.read_text(encoding="utf-8", errors="replace")
+            base_md = str(entry.get("baseline") or "")
+            live_pos = extract_positive_section_diffs(base_md, disk_md)
+            live_by_id: Dict[str, Dict[str, Any]] = {}
+            for s in live_pos:
+                lid = compute_diff_id(k, s["sectionKey"], s["heading"], s["positiveMarkdown"]).lower()
+                live_by_id[lid] = s
+
+            new_base = base_md
+            spliced_any = False
+            for rid in req_ids_for_note:
+                live_sec = live_by_id.get(rid)
+                if live_sec is None:
+                    # Section changed on disk since state capture -> protect newer edit!
+                    stale_ids.append(rid)
+                    continue
+                occ = _parse_section_key_occurrence(live_sec["sectionKey"])
+                new_base = _splice_section_into_baseline(
+                    new_base,
+                    disk_md,
+                    live_sec["normTitle"],
+                    target_level=int(live_sec["level"]) if isinstance(live_sec.get("level"), int) else None,
+                    target_occ=occ,
+                )
+                spliced_any = True
+                validated_ids.append(rid)
+                validated_sections.append(f"{k} :: {live_sec['heading']} ({rid})")
+
+            if spliced_any:
+                remaining = extract_positive_section_diffs(new_base, disk_md)
+                if not remaining:
+                    del notes[k]
+                    cleared_notes.append(k)
+                else:
+                    entry["baseline"] = new_base
+                    entry["sections"] = _rebuild_note_sections_dict(k, remaining, entry.get("sections") or {}, now_iso)
+                    entry["updatedAt"] = now_iso
+
+        handled_set = set(validated_ids) | set(stale_ids)
+        skipped_ids = [tid for tid in target_ids if tid not in handled_set]
+
+        if validated_ids:
+            state["lastClearedAt"] = now_iso
+            state["lastUpdatedAt"] = now_iso
+            save_state_unlocked(state_path, state)
+            atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
+
+        return {
+            "status": "OK",
+            "validatedIds": validated_ids,
+            "validatedSections": validated_sections,
+            "clearedNotes": cleared_notes,
+            "staleIds": stale_ids,
+            "skippedIds": skipped_ids,
             "remainingNotes": len(state["notes"]),
             "remainingSections": sum(len((n.get("sections") or {})) for n in state["notes"].values()),
             "outputPath": output_rel,
@@ -1073,21 +1327,7 @@ def cmd_rebuild(vault_root: Path) -> Dict[str, Any]:
             if not pos:
                 del notes[k]
                 continue
-            prev_secs = notes[k].get("sections") or {}
-            notes[k]["sections"] = {
-                s["sectionKey"]: {
-                    "sectionKey": s["sectionKey"],
-                    "level": s["level"],
-                    "heading": s["heading"],
-                    "rawTitle": s["rawTitle"],
-                    "normTitle": s["normTitle"],
-                    "positiveMarkdown": s["positiveMarkdown"],
-                    "order": s["order"],
-                    "updatedAt": (prev_secs.get(s["sectionKey"]) or {}).get("updatedAt") or now_iso,
-                    "source": (prev_secs.get(s["sectionKey"]) or {}).get("source") or "autonomous",
-                }
-                for s in pos
-            }
+            notes[k]["sections"] = _rebuild_note_sections_dict(k, pos, notes[k].get("sections") or {}, now_iso)
         state["lastUpdatedAt"] = now_iso
         save_state_unlocked(state_path, state)
         atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
@@ -1108,13 +1348,20 @@ def cmd_ensure(vault_root: Path) -> Dict[str, Any]:
         return {"status": "DISABLED", "outputPath": output_rel}
     with oral_diffs_lock():
         state = load_state_unlocked(state_path)
-        if not state_path.exists():
+        upgraded = False
+        for k, entry in (state.get("notes") or {}).items():
+            for sv in (entry.get("sections") or {}).values():
+                if not sv.get("diffId"):
+                    _ensure_section_diff_id(k, sv)
+                    upgraded = True
+        if not state_path.exists() or upgraded:
             save_state_unlocked(state_path, state)
-        if not output_path.exists():
+        if not output_path.exists() or upgraded:
             atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
         return {
             "status": "OK",
             "outputPath": output_rel,
+            "upgradedDiffIds": upgraded,
             "noteCount": len(state["notes"]),
             "sectionCount": sum(len((n.get("sections") or {})) for n in state["notes"].values()),
         }
@@ -1130,7 +1377,14 @@ def cmd_status(vault_root: Path) -> Dict[str, Any]:
                 "notePath": k,
                 "noteTitle": v.get("noteTitle") or Path(k).stem,
                 "sectionCount": len(v.get("sections") or {}),
-                "sections": [s.get("heading") for s in sorted((v.get("sections") or {}).values(), key=lambda x: int(x.get("order", 0)))],
+                "sections": [
+                    {
+                        "diffId": s.get("diffId") or compute_diff_id(k, str(s.get("sectionKey") or ""), str(s.get("heading") or ""), str(s.get("positiveMarkdown") or "")),
+                        "heading": s.get("heading"),
+                        "sectionKey": s.get("sectionKey"),
+                    }
+                    for s in sorted((v.get("sections") or {}).values(), key=lambda x: int(x.get("order", 0)))
+                ],
                 "updatedAt": v.get("updatedAt"),
             }
             for k, v in (state.get("notes") or {}).items()
@@ -1170,11 +1424,16 @@ def main() -> int:
     sub.add_parser("ensure", help="Ensure single Oral Positive Diffs file exists without clearing")
     sub.add_parser("rebuild", help="Recompute positive diffs for tracked notes and rewrite file")
 
-    p_mark = sub.add_parser("mark-read", help="Mark oral positive diffs as read (oral-only clearing)")
+    p_mark = sub.add_parser("mark-read", help="Mark oral positive diffs as read (SlideFlow sync or manual clear)")
     p_mark.add_argument("--all", action="store_true", dest="mark_all", help="Clear all unread oral diffs")
     p_mark.add_argument("--note", action="append", default=[], help="Note path or title to mark as read (repeatable)")
-    p_mark.add_argument("--section", default=None, help="Optional section title filter (with --note)")
+    p_mark.add_argument("--section", action="append", default=[], help="Optional section title filter (with --note, repeatable)")
+    p_mark.add_argument("--exact-section", action="store_true", help="Require exact normalized section title match")
     p_mark.add_argument("--ignore-missing", action="store_true", help="Do not fail if note/section is already clean")
+
+    p_val = sub.add_parser("validate-ids", help="Deterministically mark oral diffs as read by content-anchored diff IDs")
+    p_val.add_argument("--id", action="append", default=[], dest="id_list", help="Content-anchored diff ID (repeatable)")
+    p_val.add_argument("--ids", default="", dest="ids_csv", help="Comma/whitespace-separated content-anchored diff IDs")
 
     p_pre = sub.add_parser("capture-pre", help="Capture pre-edit baseline in temp (called by PreToolUse hook)")
     p_pre.add_argument("--path", required=True, help="Vault-relative or absolute .md file path")
@@ -1206,9 +1465,18 @@ def main() -> int:
             vault_root,
             mark_all=bool(args.mark_all),
             note_queries=list(args.note or []),
-            section_query=args.section,
+            section_queries=list(args.section or []),
             ignore_missing=bool(args.ignore_missing),
+            exact_section=bool(args.exact_section),
         )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.command == "validate-ids":
+        combined = list(args.id_list or [])
+        if args.ids_csv:
+            combined.append(args.ids_csv)
+        res = cmd_validate_ids(vault_root, combined)
         print(json.dumps(res, ensure_ascii=False))
         return 0
 
