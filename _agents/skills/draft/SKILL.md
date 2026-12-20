@@ -153,25 +153,17 @@ Toute résolution de balise `<XXX>` fait l'objet d'une ligne dédiée dans le ta
   * Si Henri utilise un smiley textuel (`:)`, `:D`, `^^`), le laisser exactement là où il l'a placé.
   * Ne jamais ajouter de formule de politesse pompeuse en fin de message si Henri a simplement signé *"Henri"* ou *"Joyeusement,"*.
 
-### 🛡️ 2bis. Comment Réécrire en Mode Humain Indétectable (`stealth_rewriter.py` / Anti-GPTZero `4.1o`) ?
+### 🛡️ 2bis. Comment Préserver une Voix Humaine Authentique (Zéro Reformulation LLM, Zéro `stealth_rewriter.py`) ?
 
-Lorsque `/draft` est sollicité pour produire, réécrire ou camoufler un passage initialement rédigé par un LLM (abstract scientifique, paragraphe d'article, texte généré de zéro) afin qu'il franchisse les détecteurs modernes (GPTZero `4.1o`, Turnitin, RAID) avec un verdict `HUMAN_ONLY` ($> 95\,\%$ Human) :
-1. **Exécution obligatoire du moteur GPU natif Windows [stealth_rewriter.py](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/scripts-for-skills/stealth_rewriter.py)** (`Qwen/Qwen3-4B-Instruct-2507` + adaptateurs GRPO `suraj-ranganath/StealthRL` et `akhaliq/open-humanizer-4b` chargés automatiquement en **`bfloat16` natif** dès que la VRAM $\ge 7.5\text{ Go}$, sans dégradation 4-bit NF4, sans WSL2 et sans flag de contournement) :
-   ```powershell
-   python "c:\Users\hjamet\Documents\VoiceNotes\_agents\scripts-for-skills\stealth_rewriter.py" "<texte_ou_fichier>"
-   ```
-   *(Un seul appel sans flag : le script évalue chaque paragraphe via le proxy GPTZero perplexité + burstiness CV, réécrit en `bfloat16` les paragraphes détectables, vérifie l'équivalence sémantique NLI `DeBERTa-v3-large`, met à jour directement le fichier ou retourne le texte corrigé).*
-2. **Interdiction absolue de réécriture libre par le LLM principal après `StealthRL`** : toute phrase entière réécrite ou « polie » librement par un grand modèle RLHF (Claude/Gemini) réintroduit instantanément la distribution de log-probabilités RLHF et fait bondir GPTZero `4.1o` à `100 % AI`.
-3. **Protocole du « Scalpel Lexical Post-StealthRL » (Double Contrôle Qualité + Indétectabilité)** :
-   - Partir **exclusivement** du texte brut produit par `StealthRL` (`bfloat16` natif, prompt GRPO canonique).
-   - N'effectuer que des **substitutions lexicales ponctuelles de 1 à 3 mots** (*surgical noun-phrase swaps*) pour rétablir les termes techniques exacts du domaine que le modèle 4B aurait simplifiés ou généralisés (ex. rétablir `Cohort 1` / `Cohort 2`, `Personal Knowledge Graphs (PKGs)`, `Socratic Multi-Agent Systems (MAS)`, `Human-in-the-Loop (HITL)`, `1:1 teacher Digital Twins`), **en conservant intacte la charpente syntaxique et les verbes choisis par `StealthRL`**.
-   - Zéro tiret cadratin (`—`) et zéro double tiret (`--`).
+- **Suppression définitive de `stealth_rewriter.py` (`20/12/2026`)** : aucun script local de paraphrase neuronale n'est utilisé (jugé catastrophique et définitivement supprimé sur directive d'Henri).
+- **Seul rempart fiable contre les faux positifs de détection IA** : Henri rédige lui-même son texte (en français ou directement en anglais), et l'agent se limite strictement aux **corrections orthographiques, grammaticales et factuelles chirurgicales** puis, si traduction FR $\to$ EN demandée, à une **traduction au mot près** sans jamais reformuler ni lisser à la façon LLM (cf. Section 4 ci-dessous et [[_agents/skills/reformulate-human/SKILL|reformulate-human]]).
+- Zéro tiret cadratin (`—`) et zéro double tiret (`--`).
 
 ---
 
 ### 📊 3. Comment Restituer le Brouillon et Ses Diffs (SlideFlow & Artéfact Brain) ?
 
-- **Option A — Texte soumis en mémoire (courriel, Slack, Teams, message ad hoc)** : créer un artéfact `<appDataDir>/brain/<conversation-id>/draft_<sujet>.md` (ou une section dédiée dans la Note Maîtresse du projet concerné) contenant en tête le bloc prêt à copier `<details><summary>📋 Texte Final Prêt à Copier</summary>` suivi du tableau concis des retouches et résolutions de balises `<XXX>`, puis partager le lien cliquable en première ligne du chat (sans obfuscation automatique `StealthRL`, désactivée par défaut depuis le `29/10/2026`).
+- **Option A — Texte soumis en mémoire (courriel, Slack, Teams, message ad hoc)** : créer un artéfact `<appDataDir>/brain/<conversation-id>/draft_<sujet>.md` (ou une section dédiée dans la Note Maîtresse du projet concerné) contenant en tête le bloc prêt à copier `<details><summary>📋 Texte Final Prêt à Copier</summary>` suivi du tableau concis des retouches et résolutions de balises `<XXX>`, puis partager le lien cliquable en première ligne du chat.
 - **Option B — Fichier disque existant (`.md` ou `.tex`)** : appliquer les retouches chirurgicales in-situ (`edit_file`). Pour un fichier Obsidian `.md`, le diff mot-à-mot est aussitôt consultable dans **SlideFlow** (`unread_baselines.json`) ; pour un fichier `.tex`, exécuter `latex_to_markdown.py` pour synchroniser sa note miroir Obsidian et compiler le `.pdf` associé. Restituer en première ligne le lien cliquable vers la note modifiée (et le PDF compilé le cas échéant) sans recopier le texte intégral dans le chat.
 
 ---
