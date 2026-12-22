@@ -1,6 +1,6 @@
 ---
 name: draft
-description: "Relecture chirurgicale, complétion de balises <XXX> et polissage de brouillons en préservant le style d'Henri."
+description: "Relecture chirurgicale, complétion de balises <XXX>, polissage fidèle au style d'Henri et contrat Antigravity du workflow collaboratif oral Gemini (base factuelle parallèle + exécution sans réécriture d'un texte validé avec Gemini)."
 ---
 # ✍️ Comment le Skill /draft Assure-t-il la Relecture, la Complétion et la Retouche Chirurgicale sans Altérer la Voix d'Henri ?
 
@@ -177,6 +177,18 @@ Lorsque Henri demande de traduire un texte qu'il a rédigé (notamment du franç
 - **Zéro prise de liberté, zéro reformulation massive ni réécriture « à la manière du modèle »** : interdiction formelle d'ajouter du liant artificiel (*"Furthermore"*, *"Moreover"*, *"Nevertheless"*, *"Indeed"*), de réorganiser les idées ou de « polir » à la façon LLM, ce qui réinjecte immédiatement les biais statistiques détectés par les détecteurs d'IA.
 - **Sanctuarisation des passages déjà réécrits par Henri** : tout passage rédigé par Henri (ou marqué `% [HUMAN-AUTHORED: DO NOT REWRITE]` dans un `.tex`) est **verrouillé en style** — aucune passe ultérieure d'agent ne doit le réécrire ou le lisser sans demande explicite d'Henri.
 - **Conserver l'ADN stylistique en anglais** : style actif, concis et direct ; contractions idiomatiques (*"I'll"*, *"don't"*, *"we'd"*) en contexte informel ou collégial ; zéro formule victorienne ni phrase à rallonge.
+
+---
+
+### 🎙️ 5. Quel Est le Contrat Antigravity dans le Workflow Collaboratif Oral Gemini ↔ Antigravity (`22/12/2026`) ?
+
+Dans le flux de rédaction orale entre **Gemini** (dialogue vocal rapide et itératif avec Henri) et **Antigravity** (vérification factuelle en arrière-plan et exécution technique en aval), la répartition des rôles arbitrée par Henri le `22/12/2026` est strictement étanche : **Gemini rédige et itère le texte avec Henri** (sans grille rigide d'adaptation de ton par destinataire, car Henri module déjà naturellement son registre à l'oral selon la personne), tandis qu'Antigravity intervient uniquement sur **deux modes dédiés** :
+- **Mode A — Base factuelle en arrière-plan (`Grounding` parallèle pour Gemini)** : lorsqu'un document `Dream_Inbox` demande de rassembler ou vérifier des faits pour préparer un message qu'Henri élabore à l'oral avec Gemini, Antigravity **ne rédige pas le message à la place de Gemini**. Il interroge les sources primaires (courriels Spark, Moodle, Slack, notes Obsidian, PDF, dépôts ou pages web) et consigne dans la note Obsidian du projet concerné une synthèse factuelle concise, exacte et sourcée (dates, noms, chiffres, engagements antérieurs, liens, pièces jointes disponibles et écarts factuels éventuels). Cette mise à jour alimente automatiquement `_agents/Oral Positive Diffs.md` (synchronisé vers Google Drive par `Gemini Sync` sous une minute, complété si utile par `Compagnon Visuel Gemini` via `gdoc_companion_cli.py`) afin que Gemini bâtisse la rédaction finale sur des faits vérifiés sans hallucination.
+- **Mode B — Exécution stricte d'un texte final rédigé et validé avec Gemini (Verrou Zéro-Réécriture)** : lorsqu'un document `Dream_Inbox` transmet un texte final déjà rédigé et validé à l'oral par Henri avec Gemini, **Antigravity ne doit ni le réécrire, ni le reformuler, ni le lisser à la façon LLM** :
+  1. **Sanctuarisation du texte validé** : préserver intégralement la formulation et la structure validées par Henri avec Gemini (seule la correction d'une coquille orthographique ou de transcription manifeste reste permise).
+  2. **Garde-fou factuel non silencieux** : si un contrôle rapide des sources primaires détecte une erreur factuelle objective (date inexacte, mauvais montant, destinataire erroné, pièce jointe manquante), ne jamais corriger en silence ni envoyer un texte fautif ; signaler explicitement l'écart factuel exact et la retouche minimale requise.
+  3. **Traduction FR $\to$ EN fidèle uniquement si destinataire anglophone** : lorsque Gemini transmet le texte validé en français (conformément à la règle orale du `15/12/2026`) pour un envoi en anglais, appliquer strictement la Section 4 ci-dessus et [`reformulate-human`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/reformulate-human/SKILL.md) (traduction littérale fidèle au mot près ou Google Traduction en mode « Classique », zéro reformulation LLM, zéro tiret cadratin).
+  4. **Exécution mécanique selon les capacités disponibles** : préparer le brouillon dans le canal cible (ou fournir le bloc prêt à copier-coller accompagné de la ligne d'objet et des pièces jointes copiées dans `Downloads/<Dossier>/` selon [`email-style`](file:///c:/Users/hjamet/Documents/VoiceNotes/_agents/skills/email-style/SKILL.md)), et n'exécuter un envoi définitif que lorsqu'il est techniquement disponible et explicitement autorisé par Henri.
 
 ---
 
