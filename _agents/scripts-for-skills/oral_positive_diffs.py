@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# SLIDEFLOW_ORAL_DIFFS_VERSION=2.35.0
+# SLIDEFLOW_ORAL_DIFFS_VERSION=2.36.1
 """
-oral_positive_diffs.py (v2.35.0) — Single source of truth for SlideFlow's
+oral_positive_diffs.py (v2.36.1) — Single source of truth for SlideFlow's
 Oral Positive Diffs feed (`_agents/Oral Positive Diffs.md`), automatically mirrored to Google Drive
 by Gemini Sync for voice/oral consultation.
 
@@ -39,13 +39,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "2.35.0"
+VERSION = "2.36.1"
 DEFAULT_OUTPUT_REL = "_agents/Oral Positive Diffs.md"
 STATE_REL = "_agents/oral_positive_diffs_state.json"
 SLIDEFLOW_DATA_REL = ".obsidian/plugins/slideflow/data.json"
 ACTIVE_JOBS_REL = "_agents/slideflow_active_jobs.json"
 LOCK_NAME = "slideflow_oral_diffs.lock"
 PRE_CAPTURE_DIR_NAME = "slideflow_oral_pre"
+# Official Google Docs hard limit: 1.02 million characters (https://support.google.com/drive/answer/37603).
+# Render within 50% headroom so Drive text/plain -> Google Doc conversion never fails HTTP 400.
+GOOGLE_DOCS_MAX_CHARS = 1_020_000
+MAX_RENDERED_CHARS = GOOGLE_DOCS_MAX_CHARS // 2
 
 EXCLUDED_PREFIXES = (
     "_agents/",
@@ -715,6 +719,38 @@ def _ensure_section_diff_id(note_path: str, sec: Dict[str, Any]) -> str:
     return computed
 
 
+def _render_note_header_lines(note: Dict[str, Any], sec_list: List[Dict[str, Any]]) -> List[str]:
+    n_title = note.get("noteTitle") or Path(note.get("notePath") or "").stem
+    n_path = note.get("notePath") or ""
+    n_upd = format_local_ts(note.get("updatedAt"))
+    sources = sorted({str(s.get("source") or "autonomous") for s in sec_list})
+    src_str = ", ".join(sources)
+    return [
+        "",
+        f"## {n_title}",
+        f"*Note : {n_path} · Dernière modif : {n_upd} · Origine : {src_str}*",
+    ]
+
+
+def _render_full_section_lines(n_path: str, sec: Dict[str, Any], max_body_chars: Optional[int] = None) -> List[str]:
+    heading = str(sec.get("heading") or "(Introduction)").strip()
+    pos_md = str(sec.get("positiveMarkdown") or "").strip()
+    diff_id = _ensure_section_diff_id(n_path, sec)
+    out = ["", f"### {heading} [ID: {diff_id}]"]
+    if pos_md:
+        if max_body_chars is not None and len(pos_md) > max_body_chars:
+            notice = (
+                f"\n\n*(… tronqué pour respecter la limite Google Docs de {GOOGLE_DOCS_MAX_CHARS:,} caractères — "
+                f"lire la note complète sur Drive ; l'identifiant [ID: {diff_id}] reste valide pour [DIFF_VALIDATIONS])*"
+            )
+            keep = max(0, max_body_chars - len(notice))
+            clipped = pos_md[:keep].rstrip()
+            out.append((clipped + notice).strip())
+        else:
+            out.append(pos_md)
+    return out
+
+
 def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
     notes_map: Dict[str, Any] = state.get("notes") or {}
     sorted_notes = sorted(
@@ -727,7 +763,7 @@ def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
     updated_label = format_local_ts(state.get("lastUpdatedAt") or utc_now_iso())
     cleared_label = format_local_ts(state.get("lastClearedAt"))
 
-    lines: List[str] = [
+    header_lines: List[str] = [
         "# Diffs Positives Non Lues (Oral / Gemini)",
         "",
         (
@@ -739,46 +775,169 @@ def render_oral_positive_diffs_markdown(state: Dict[str, Any]) -> str:
     ]
 
     if total_notes == 0:
-        lines.append("Aucune nouvelle diff positive non lue pour le moment.")
-        lines.append("")
-        return "\n".join(lines)
+        header_lines.append("Aucune nouvelle diff positive non lue pour le moment.")
+        header_lines.append("")
+        return "\n".join(header_lines)
 
-    lines.append("## Sommaire")
+    sommaire_lines: List[str] = ["## Sommaire"]
+    prepared_notes: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
     for note in sorted_notes:
-        sec_map = note.get("sections") or {}
-        n_title = note.get("noteTitle") or Path(note.get("notePath") or "").stem
         n_path = note.get("notePath") or ""
-        n_upd = format_local_ts(note.get("updatedAt"))
-        lines.append(f"- **{n_title}** ({n_path}) — {len(sec_map)} section(s) · {n_upd}")
-
-    lines.append("")
-    lines.append("---")
-
-    for note in sorted_notes:
-        n_title = note.get("noteTitle") or Path(note.get("notePath") or "").stem
-        n_path = note.get("notePath") or ""
-        n_upd = format_local_ts(note.get("updatedAt"))
         sec_list = sorted(
             (note.get("sections") or {}).values(),
             key=lambda s: (int(s.get("order", 0)), str(s.get("sectionKey") or "")),
         )
-        sources = sorted({str(s.get("source") or "autonomous") for s in sec_list})
-        src_str = ", ".join(sources)
-
-        lines.append("")
-        lines.append(f"## {n_title}")
-        lines.append(f"*Note : {n_path} · Dernière modif : {n_upd} · Origine : {src_str}*")
         for sec in sec_list:
-            heading = str(sec.get("heading") or "(Introduction)").strip()
-            pos_md = str(sec.get("positiveMarkdown") or "").strip()
-            diff_id = _ensure_section_diff_id(n_path, sec)
-            lines.append("")
-            lines.append(f"### {heading} [ID: {diff_id}]")
-            if pos_md:
-                lines.append(pos_md)
+            _ensure_section_diff_id(n_path, sec)
+        prepared_notes.append((note, sec_list))
+        n_title = note.get("noteTitle") or Path(n_path).stem
+        n_upd = format_local_ts(note.get("updatedAt"))
+        sommaire_lines.append(f"- **{n_title}** ({n_path}) — {len(sec_list)} section(s) · {n_upd}")
 
-    lines.append("")
-    return "\n".join(lines)
+    sommaire_lines.extend(["", "---"])
+
+    # Fast path: when full verbatim render fits inside MAX_RENDERED_CHARS, emit everything unmodified.
+    full_body_lines: List[str] = []
+    for note, sec_list in prepared_notes:
+        n_path = note.get("notePath") or ""
+        full_body_lines.extend(_render_note_header_lines(note, sec_list))
+        for sec in sec_list:
+            full_body_lines.extend(_render_full_section_lines(n_path, sec))
+    full_doc = "\n".join(header_lines + sommaire_lines + full_body_lines + [""])
+    if len(full_doc) <= MAX_RENDERED_CHARS:
+        return full_doc
+
+    # Budget-protected path: prioritize strictly most recent sections in full verbatim,
+    # and list older deferred sections in a compact ID index so every [ID: diff_...] stays validatable.
+    all_sec_records: List[Dict[str, Any]] = []
+    for note, sec_list in prepared_notes:
+        n_path = note.get("notePath") or ""
+        n_title = note.get("noteTitle") or Path(n_path).stem
+        n_upd = str(note.get("updatedAt") or "")
+        note_hdr_cost = len("\n".join(_render_note_header_lines(note, sec_list))) + 1
+        for sec in sec_list:
+            sec_key = str(sec.get("sectionKey") or "")
+            diff_id = str(sec.get("diffId") or _ensure_section_diff_id(n_path, sec))
+            heading = str(sec.get("heading") or "(Introduction)").strip()
+            sec_upd = str(sec.get("updatedAt") or n_upd)
+            full_sec_text = "\n".join(_render_full_section_lines(n_path, sec))
+            compact_line = f"- **{n_title}** ({n_path}) · {heading} [ID: {diff_id}] ({format_local_ts(sec_upd)})"
+            all_sec_records.append({
+                "notePath": n_path,
+                "noteUpdatedAt": n_upd,
+                "secKey": sec_key,
+                "secUpdatedAt": sec_upd,
+                "fullLen": len(full_sec_text) + 1,
+                "compactLine": compact_line,
+                "compactLen": len(compact_line) + 1,
+                "noteHdrCost": note_hdr_cost,
+            })
+
+    # Rank strictly newest sections first
+    ranked = sorted(
+        all_sec_records,
+        key=lambda r: (r["secUpdatedAt"], r["noteUpdatedAt"], r["notePath"], r["secKey"]),
+        reverse=True,
+    )
+
+    overflow_banner_reserve = 520
+    static_base_len = len("\n".join(header_lines + sommaire_lines)) + overflow_banner_reserve
+    all_compact_len = sum(r["compactLen"] for r in ranked)
+    compact_header_len = 220
+
+    admitted_keys: set[Tuple[str, str]] = set()
+    clipped_budget: Dict[Tuple[str, str], int] = {}
+    admitted_notes: set[str] = set()
+    used_full_len = 0
+    remaining_compact_len = all_compact_len
+
+    for rec in ranked:
+        extra_note_hdr = 0 if rec["notePath"] in admitted_notes else rec["noteHdrCost"]
+        projected_compact = max(0, remaining_compact_len - rec["compactLen"])
+        projected_total = (
+            static_base_len
+            + used_full_len
+            + extra_note_hdr
+            + rec["fullLen"]
+            + (compact_header_len + projected_compact if projected_compact > 0 else 0)
+        )
+        if projected_total <= MAX_RENDERED_CHARS:
+            admitted_keys.add((rec["notePath"], rec["secKey"]))
+            admitted_notes.add(rec["notePath"])
+            used_full_len += extra_note_hdr + rec["fullLen"]
+            remaining_compact_len = projected_compact
+        else:
+            # If even the single newest section alone exceeds budget, include a clipped preview of it
+            if not admitted_keys:
+                avail = (
+                    MAX_RENDERED_CHARS
+                    - static_base_len
+                    - extra_note_hdr
+                    - (compact_header_len + projected_compact if projected_compact > 0 else 0)
+                    - 250
+                )
+                if avail > 200:
+                    admitted_keys.add((rec["notePath"], rec["secKey"]))
+                    admitted_notes.add(rec["notePath"])
+                    clipped_budget[(rec["notePath"], rec["secKey"])] = avail
+                    remaining_compact_len = projected_compact
+            break
+
+    deferred_records = [r for r in ranked if (r["notePath"], r["secKey"]) not in admitted_keys]
+
+    out_lines: List[str] = list(header_lines)
+    if deferred_records or clipped_budget:
+        out_lines.insert(
+            3,
+            (
+                f"> ⚠️ Fenêtre Google Docs active (plafond {MAX_RENDERED_CHARS:,} car. = 50 % de la limite "
+                f"Google Docs de {GOOGLE_DOCS_MAX_CHARS:,} car.) : {len(admitted_keys)}/{total_sections} "
+                f"section(s) les plus récentes affichées intégralement, {len(deferred_records)} section(s) "
+                f"plus anciennes listées en index d'identifiants en fin de document (toutes conservées dans "
+                f"l'état local et validables via `[DIFF_VALIDATIONS]`)."
+            ),
+        )
+    out_lines.extend(sommaire_lines)
+
+    for note, sec_list in prepared_notes:
+        n_path = note.get("notePath") or ""
+        shown_secs = [s for s in sec_list if (n_path, str(s.get("sectionKey") or "")) in admitted_keys]
+        if not shown_secs:
+            continue
+        out_lines.extend(_render_note_header_lines(note, shown_secs))
+        for sec in shown_secs:
+            sk = str(sec.get("sectionKey") or "")
+            out_lines.extend(_render_full_section_lines(n_path, sec, max_body_chars=clipped_budget.get((n_path, sk))))
+
+    if deferred_records:
+        out_lines.extend([
+            "",
+            "---",
+            "",
+            "## Index des diffs plus anciennes (hors fenêtre texte Google Docs)",
+            "*Conservées intactes dans l'état local : dès que des diffs récentes sont validées via `[DIFF_VALIDATIONS]`, ces sections remontent automatiquement en texte intégral. Leurs identifiants ci-dessous sont déjà utilisables directement dans `[DIFF_VALIDATIONS]`.*",
+            "",
+        ])
+        current_len = len("\n".join(out_lines)) + 120
+        omitted_tail = 0
+        for idx, rec in enumerate(deferred_records):
+            if current_len + rec["compactLen"] <= MAX_RENDERED_CHARS:
+                out_lines.append(rec["compactLine"])
+                current_len += rec["compactLen"]
+            else:
+                omitted_tail = len(deferred_records) - idx
+                break
+        if omitted_tail > 0:
+            out_lines.append(
+                f"*(… +{omitted_tail} section(s) encore plus anciennes conservées dans l'état local)*"
+            )
+
+    out_lines.append("")
+    final_md = "\n".join(out_lines)
+    if len(final_md) > MAX_RENDERED_CHARS:
+        tail_msg = "\n\n*(… fin tronquée pour garantir la compatibilité Google Docs)*\n"
+        final_md = final_md[: max(0, MAX_RENDERED_CHARS - len(tail_msg))].rstrip() + tail_msg
+    return final_md
 
 
 def capture_pre_edit(vault_root: Path, rel_path: str, abs_path: Path) -> bool:
@@ -1356,12 +1515,19 @@ def cmd_ensure(vault_root: Path) -> Dict[str, Any]:
                     upgraded = True
         if not state_path.exists() or upgraded:
             save_state_unlocked(state_path, state)
-        if not output_path.exists() or upgraded:
+        oversized = False
+        if output_path.is_file():
+            try:
+                oversized = len(output_path.read_text(encoding="utf-8", errors="replace")) > MAX_RENDERED_CHARS
+            except OSError:
+                oversized = True
+        if not output_path.exists() or upgraded or oversized:
             atomic_write_text_if_changed(output_path, render_oral_positive_diffs_markdown(state))
         return {
             "status": "OK",
             "outputPath": output_rel,
             "upgradedDiffIds": upgraded,
+            "repairedOversized": oversized,
             "noteCount": len(state["notes"]),
             "sectionCount": sum(len((n.get("sections") or {})) for n in state["notes"].values()),
         }
