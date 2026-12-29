@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gdoc_companion_cli.py — Zero-dependency Google Docs Companion CLI for Antigravity.
+gdoc_companion_cli.py — Zero-dependency Google Docs & Drive Review CLI for Antigravity.
 
 Reuses SlideFlow's existing full-Drive OAuth credentials (`https://www.googleapis.com/auth/drive`),
 which natively authorize both Google Drive API v3 and Google Docs API v1 on the same GCP project:
@@ -11,12 +11,19 @@ which natively authorize both Google Drive API v3 and Google Docs API v1 on the 
   - `resolve-comment`: resolve treated comments via Drive API v3 (`action: "resolve"`) so they disappear
     immediately from the live document margin
   - `delete-comment`: permanently delete comments via Drive API v3 (`DELETE`)
+  - `publish-review`: deposit or update in place any deliverable (PDF, DOCX, PNG, HTML, etc.) into
+    `Mon Drive / Documents à Valider` via resumable Drive v3 upload with MD5/size verification,
+    returning its direct mobile-friendly `webViewLink` so Gemini can share it with Henri
+  - `list-review`: list all deliverables currently waiting for validation in `Documents à Valider`
+  - `remove-review`: move validated deliverable(s) from `Documents à Valider` to Google Drive Trash
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import mimetypes
 import os
 import sys
 import urllib.error
@@ -28,11 +35,32 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_COMPANION_DOC_ID = "1homob4URQNtC13XFSJ2fl-3_wzqHLDjsqrV-hQgsUUs"
 DEFAULT_COMPANION_DOC_NAME = "Compagnon Visuel Gemini"
+DEFAULT_REVIEW_FOLDER_NAME = "Documents à Valider"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
 DOCS_API_BASE = "https://docs.googleapis.com/v1"
 HTTP_TIMEOUT_SEC = 30
+HTTP_UPLOAD_TIMEOUT_SEC = 120
+
+EXPLICIT_MIME_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+    ".json": "application/json",
+}
 
 
 def _ensure_utf8_stdio() -> None:
@@ -543,9 +571,318 @@ def cmd_delete_comment(args: argparse.Namespace, token: str) -> int:
     return 0
 
 
+def _detect_review_mime(file_path: Path) -> str:
+    ext = file_path.suffix.lower()
+    if ext in EXPLICIT_MIME_TYPES:
+        return EXPLICIT_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(str(file_path))
+    return guessed or "application/octet-stream"
+
+
+def _escape_drive_query(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _find_root_folder(token: str, folder_name: str) -> Optional[Dict[str, Any]]:
+    escaped = _escape_drive_query(folder_name)
+    q = urllib.parse.quote(
+        f"'root' in parents and mimeType = 'application/vnd.google-apps.folder' "
+        f"and name = '{escaped}' and trashed = false"
+    )
+    res = _http_json(
+        "GET",
+        f"{DRIVE_API_BASE}/files?q={q}&orderBy=createdTime+asc&fields=files(id,name,webViewLink)&pageSize=5",
+        token,
+    )
+    files = res.get("files") or []
+    return files[0] if files else None
+
+
+def _ensure_root_folder(token: str, folder_name: str) -> Tuple[Dict[str, Any], bool]:
+    existing = _find_root_folder(token, folder_name)
+    if existing:
+        return existing, False
+    created = _http_json(
+        "POST",
+        f"{DRIVE_API_BASE}/files?fields=id,name,webViewLink",
+        token,
+        body_obj={
+            "name": folder_name,
+            "mimeType": "application/vnd.google-apps.folder",
+            "parents": ["root"],
+        },
+    )
+    if not created.get("id"):
+        raise RuntimeError(f"Failed to create Google Drive folder '{folder_name}': {created}")
+    return created, True
+
+
+def _list_folder_files(token: str, folder_id: str) -> List[Dict[str, Any]]:
+    q = urllib.parse.quote(f"'{folder_id}' in parents and trashed = false")
+    fields = urllib.parse.quote(
+        "files(id,name,mimeType,size,md5Checksum,modifiedTime,webViewLink)"
+    )
+    res = _http_json(
+        "GET",
+        f"{DRIVE_API_BASE}/files?q={q}&orderBy=modifiedTime+desc&fields={fields}&pageSize=100",
+        token,
+    )
+    return list(res.get("files") or [])
+
+
+def _upload_resumable_to_folder(
+    token: str,
+    file_bytes: bytes,
+    target_name: str,
+    folder_id: str,
+    mime_type: str,
+    existing_file_id: Optional[str],
+) -> Dict[str, Any]:
+    fields = urllib.parse.quote("id,name,mimeType,size,md5Checksum,modifiedTime,webViewLink")
+    if existing_file_id:
+        init_method = "PATCH"
+        init_url = (
+            f"{DRIVE_UPLOAD_BASE}/files/{urllib.parse.quote(existing_file_id)}"
+            f"?uploadType=resumable&fields={fields}"
+        )
+        metadata: Dict[str, Any] = {"name": target_name, "trashed": False}
+    else:
+        init_method = "POST"
+        init_url = f"{DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields={fields}"
+        metadata = {"name": target_name, "parents": [folder_id]}
+
+    init_body = json.dumps(metadata).encode("utf-8")
+    init_req = urllib.request.Request(
+        init_url,
+        data=init_body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": mime_type,
+            "X-Upload-Content-Length": str(len(file_bytes)),
+        },
+        method=init_method,
+    )
+    try:
+        with urllib.request.urlopen(init_req, timeout=HTTP_TIMEOUT_SEC) as resp:
+            session_uri = resp.headers.get("Location")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(
+            f"Drive resumable init {init_method} failed (HTTP {exc.code}): {err_body}"
+        ) from exc
+
+    if not session_uri:
+        raise RuntimeError("Drive resumable upload init returned no Location header.")
+
+    put_req = urllib.request.Request(
+        session_uri,
+        data=file_bytes,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": mime_type,
+            "Content-Length": str(len(file_bytes)),
+        },
+        method="PUT",
+    )
+    try:
+        with urllib.request.urlopen(put_req, timeout=HTTP_UPLOAD_TIMEOUT_SEC) as resp:
+            raw = resp.read()
+            return json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(
+            f"Drive resumable PUT upload failed (HTTP {exc.code}): {err_body}"
+        ) from exc
+
+
+def cmd_publish_review(args: argparse.Namespace, token: str) -> int:
+    file_path = Path(args.file).resolve()
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Deliverable file not found: {file_path}")
+    target_name = (args.name or file_path.name).strip()
+    if not target_name or "/" in target_name or "\\" in target_name:
+        raise ValueError(f"Invalid target Drive filename: {target_name!r}")
+
+    folder_name = (args.folder or DEFAULT_REVIEW_FOLDER_NAME).strip()
+    if not folder_name:
+        raise ValueError("Target Drive folder name cannot be empty.")
+
+    file_bytes = file_path.read_bytes()
+    local_size = len(file_bytes)
+    if local_size == 0:
+        raise ValueError(f"Refusing to publish empty file (0 bytes): {file_path}")
+    local_md5 = hashlib.md5(file_bytes).hexdigest()
+    mime_type = _detect_review_mime(file_path)
+
+    folder_info, folder_created = _ensure_root_folder(token, folder_name)
+    folder_id = str(folder_info["id"])
+    folder_url = str(
+        folder_info.get("webViewLink") or f"https://drive.google.com/drive/folders/{folder_id}"
+    )
+
+    escaped_name = _escape_drive_query(target_name)
+    q = urllib.parse.quote(
+        f"'{folder_id}' in parents and name = '{escaped_name}' and trashed = false"
+    )
+    existing_res = _http_json(
+        "GET",
+        f"{DRIVE_API_BASE}/files?q={q}&orderBy=modifiedTime+desc&fields=files(id,name)&pageSize=5",
+        token,
+    )
+    existing_files = existing_res.get("files") or []
+    existing_id = str(existing_files[0]["id"]) if existing_files else None
+
+    uploaded = _upload_resumable_to_folder(
+        token=token,
+        file_bytes=file_bytes,
+        target_name=target_name,
+        folder_id=folder_id,
+        mime_type=mime_type,
+        existing_file_id=existing_id,
+    )
+    file_id = str(uploaded.get("id") or "").strip()
+    if not file_id:
+        raise RuntimeError(f"Drive upload response missing file id: {uploaded}")
+
+    # Post-upload Fail-Fast verification against live Drive metadata
+    v_fields = urllib.parse.quote(
+        "id,name,mimeType,size,md5Checksum,modifiedTime,webViewLink,trashed,parents"
+    )
+    verified = _http_json(
+        "GET",
+        f"{DRIVE_API_BASE}/files/{urllib.parse.quote(file_id)}?fields={v_fields}",
+        token,
+    )
+    if verified.get("trashed"):
+        raise RuntimeError(f"Verification failed: published file {file_id} is trashed.")
+    remote_size = int(verified.get("size") or -1)
+    if remote_size != local_size:
+        raise RuntimeError(
+            f"Verification failed: size mismatch for {target_name} "
+            f"(local={local_size}B, drive={remote_size}B)."
+        )
+    remote_md5 = str(verified.get("md5Checksum") or "").lower()
+    if remote_md5 and remote_md5 != local_md5.lower():
+        raise RuntimeError(
+            f"Verification failed: MD5 mismatch for {target_name} "
+            f"(local={local_md5}, drive={remote_md5})."
+        )
+
+    result = {
+        "status": "published",
+        "action": "updated" if existing_id else "created",
+        "folderName": folder_name,
+        "folderId": folder_id,
+        "folderUrl": folder_url,
+        "folderCreated": folder_created,
+        "fileId": file_id,
+        "fileName": verified.get("name"),
+        "mimeType": verified.get("mimeType"),
+        "sizeBytes": remote_size,
+        "md5Checksum": remote_md5 or local_md5,
+        "modifiedTime": verified.get("modifiedTime"),
+        "webViewLink": verified.get("webViewLink")
+        or f"https://drive.google.com/file/d/{file_id}/view",
+        "localSource": str(file_path),
+    }
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_list_review(args: argparse.Namespace, token: str) -> int:
+    folder_name = (args.folder or DEFAULT_REVIEW_FOLDER_NAME).strip()
+    folder_info = _find_root_folder(token, folder_name)
+    if not folder_info:
+        print(
+            json.dumps(
+                {
+                    "folderName": folder_name,
+                    "exists": False,
+                    "count": 0,
+                    "files": [],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    folder_id = str(folder_info["id"])
+    files = _list_folder_files(token, folder_id)
+    print(
+        json.dumps(
+            {
+                "folderName": folder_name,
+                "folderId": folder_id,
+                "folderUrl": folder_info.get("webViewLink")
+                or f"https://drive.google.com/drive/folders/{folder_id}",
+                "exists": True,
+                "count": len(files),
+                "files": files,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_remove_review(args: argparse.Namespace, token: str) -> int:
+    folder_name = (args.folder or DEFAULT_REVIEW_FOLDER_NAME).strip()
+    folder_info = _find_root_folder(token, folder_name)
+    if not folder_info:
+        raise FileNotFoundError(f"Review folder '{folder_name}' not found on Google Drive.")
+    folder_id = str(folder_info["id"])
+    current_files = _list_folder_files(token, folder_id)
+
+    targets: List[Dict[str, Any]] = []
+    if args.all:
+        targets = list(current_files)
+    else:
+        wanted_ids = {x.strip() for x in (args.file_id or []) if x.strip()}
+        wanted_names = {x.strip().lower() for x in (args.name or []) if x.strip()}
+        if not wanted_ids and not wanted_names:
+            raise ValueError("Specify --name, --file-id, or --all.")
+        for f in current_files:
+            if str(f.get("id")) in wanted_ids or str(f.get("name") or "").lower() in wanted_names:
+                targets.append(f)
+
+    if not targets:
+        raise FileNotFoundError(
+            f"No matching file found in '{folder_name}' for removal criteria."
+        )
+
+    trashed: List[Dict[str, Any]] = []
+    for f in targets:
+        fid = str(f["id"])
+        _http_json(
+            "PATCH",
+            f"{DRIVE_API_BASE}/files/{urllib.parse.quote(fid)}?fields=id,name,trashed",
+            token,
+            body_obj={"trashed": True},
+        )
+        trashed.append({"id": fid, "name": f.get("name")})
+
+    remaining = _list_folder_files(token, folder_id)
+    print(
+        json.dumps(
+            {
+                "status": "trashed",
+                "folderName": folder_name,
+                "trashedCount": len(trashed),
+                "trashed": trashed,
+                "remainingCount": len(remaining),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Google Docs Companion CLI (images & comment cleanup via Drive v3 + Docs v1)."
+        description="Google Docs Companion & Drive Review CLI (images, comments, and mobile review uploads via Drive v3 + Docs v1)."
     )
     p.add_argument("--vault", default=None, help="Path to Obsidian vault (auto-detected by default).")
     p.add_argument("--doc-id", default=None, help=f"Target Google Doc ID (default: {DEFAULT_COMPANION_DOC_ID}).")
@@ -574,6 +911,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_del.add_argument("--comment-id", action="append", default=[], help="Comment ID to delete (repeatable).")
     p_del.add_argument("--all-open", action="store_true", help="Delete all currently open comments.")
 
+    p_pub = sub.add_parser(
+        "publish-review",
+        help=f"Deposit or update a deliverable in Google Drive '{DEFAULT_REVIEW_FOLDER_NAME}' for mobile review.",
+    )
+    p_pub.add_argument("--file", required=True, help="Local path to the deliverable file (PDF, DOCX, PNG, HTML, etc.).")
+    p_pub.add_argument("--name", default=None, help="Optional clean filename on Drive (defaults to local basename).")
+    p_pub.add_argument("--folder", default=DEFAULT_REVIEW_FOLDER_NAME, help=f"Target root Drive folder (default: '{DEFAULT_REVIEW_FOLDER_NAME}').")
+
+    p_lst = sub.add_parser(
+        "list-review",
+        help=f"List deliverables currently in Google Drive '{DEFAULT_REVIEW_FOLDER_NAME}'.",
+    )
+    p_lst.add_argument("--folder", default=DEFAULT_REVIEW_FOLDER_NAME, help=f"Target root Drive folder (default: '{DEFAULT_REVIEW_FOLDER_NAME}').")
+
+    p_rm = sub.add_parser(
+        "remove-review",
+        help=f"Move validated deliverable(s) from Google Drive '{DEFAULT_REVIEW_FOLDER_NAME}' to Trash.",
+    )
+    p_rm.add_argument("--name", action="append", default=[], help="Filename to trash from the review folder (repeatable).")
+    p_rm.add_argument("--file-id", action="append", default=[], help="Drive file ID to trash from the review folder (repeatable).")
+    p_rm.add_argument("--all", action="store_true", help="Trash all files currently in the review folder.")
+    p_rm.add_argument("--folder", default=DEFAULT_REVIEW_FOLDER_NAME, help=f"Target root Drive folder (default: '{DEFAULT_REVIEW_FOLDER_NAME}').")
+
     return p
 
 
@@ -595,6 +955,12 @@ def main() -> int:
         return cmd_resolve_comment(args, token)
     if args.command == "delete-comment":
         return cmd_delete_comment(args, token)
+    if args.command == "publish-review":
+        return cmd_publish_review(args, token)
+    if args.command == "list-review":
+        return cmd_list_review(args, token)
+    if args.command == "remove-review":
+        return cmd_remove_review(args, token)
     raise ValueError(f"Unknown command: {args.command}")
 
 

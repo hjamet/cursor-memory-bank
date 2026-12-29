@@ -34,3 +34,11 @@ rclone copyto gdrive:"path/file.pdf" "./local_file.pdf"
 ```bash
 rclone lsf gdrive:"path/to/folder"
 ```
+
+### 5. Partager un document produit par Antigravity pour validation mobile (`Documents à Valider`)
+Pour déposer ou mettre à jour en place un livrable visuel destiné à être vérifié par Henri sur son téléphone via Gemini (CV, PDF compilé, rapport, synopsis, diapositives, figure), utiliser prioritairement `_agents/scripts-for-skills/gdoc_companion_cli.py` (OAuth GCP SlideFlow direct sans `client_id` partagé Rclone, upload résumable Drive v3 avec vérification MD5/taille et retour direct de `webViewLink`) :
+```powershell
+python "_agents\scripts-for-skills\gdoc_companion_cli.py" publish-review --file "<chemin_local>" --name "<Nom Clair>.<ext>"
+python "_agents\scripts-for-skills\gdoc_companion_cli.py" list-review
+python "_agents\scripts-for-skills\gdoc_companion_cli.py" remove-review --name "<Nom Clair>.<ext>"
+```
