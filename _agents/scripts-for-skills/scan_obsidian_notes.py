@@ -23,6 +23,18 @@ DEFAULT_VAULT_DIR = str(Path(__file__).resolve().parent.parent.parent)
 DEFAULT_STATE_FILE = str(Path(__file__).resolve().parent.parent / "memory" / "morning_sync_state.json")
 DEFAULT_MAX_CHARS = 2500
 EXCLUDE_DIRS = {".obsidian", ".agents", "_agents", ".git", "antigravity", "_attachments"}
+CARNET_HUB_REL = "notes/Carnet d Idees Reflexions et Lectures.md"
+CARNET_CANONICAL_TAGS = {"carnet-idees", "carnet-idee"}
+CARNET_META_EXCLUDE_LOWER = {
+    CARNET_HUB_REL.lower(),
+    "home.md",
+    "🎯 projets.md",
+    "notes/améliorer le système antigravity obsidian.md",
+    "notes/workflow redaction orale gemini antigravity.md",
+    "notes/refonte dynamic section slides lecture diffs et commentaires.md",
+    "notes/culture générale.md",
+    "notes/apprentissage et pratique orale de l'allemand.md",
+}
 IGNORED_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf",
     ".webp", ".mp3", ".wav", ".m4a", ".mp4", ".mov", ".zip"
@@ -241,25 +253,132 @@ def get_file_snippet(file_path, max_chars=DEFAULT_MAX_CHARS):
     return snippet, meta, sorted(list(tags)), todos, title
 
 
-def get_archaeology_state(state_file):
+def load_sync_state_strict(state_file):
+    """
+    Loads morning_sync_state.json with Fail-Fast semantics:
+    returns {} if missing, raises explicit ValueError/JSONDecodeError if corrupted.
+    """
     if not os.path.exists(state_file):
-        return {}, []
-    try:
-        with open(state_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data, data.get("archaeology_visited", [])
-    except Exception as e:
-        print(f"Warning: Error reading state file {state_file}: {e}", file=sys.stderr)
-        return {}, []
+        return {}
+    with open(state_file, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+    if not raw:
+        return {}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"State file {state_file} must contain a JSON object")
+    return data
+
+
+def save_sync_state_atomic(state_file, state_data):
+    state_path = Path(state_file)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = state_path.with_name(f".{state_path.name}.{os.getpid()}.tmp")
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(state_data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, state_path)
+
+
+def get_archaeology_state(state_file):
+    data = load_sync_state_strict(state_file)
+    visited = data.get("archaeology_visited", [])
+    if not isinstance(visited, list):
+        raise ValueError(f"'archaeology_visited' in {state_file} must be a list")
+    return data, visited
 
 
 def save_archaeology_state(state_file, state_data, visited_list):
     state_data["archaeology_visited"] = visited_list
-    try:
-        with open(state_file, "w", encoding="utf-8") as f:
-            json.dump(state_data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"Warning: Error saving archaeology state to {state_file}: {e}", file=sys.stderr)
+    save_sync_state_atomic(state_file, state_data)
+
+
+def extract_carnet_linked_paths(vault_dir, active_notes):
+    """
+    Parses wikilinks inside notes/Carnet d Idees Reflexions et Lectures.md
+    and resolves them against active_notes, excluding meta/system navigation links.
+    """
+    carnet_path = os.path.join(vault_dir, *CARNET_HUB_REL.split("/"))
+    if not os.path.isfile(carnet_path):
+        return set()
+    with open(carnet_path, "r", encoding="utf-8", errors="replace") as f:
+        content = f.read()
+
+    rel_map = {}
+    stem_map = {}
+    for n in active_notes:
+        rel_no_ext = os.path.splitext(n["relative_path"])[0].replace("\\", "/").lower()
+        stem_lower = os.path.splitext(n["filename"])[0].lower()
+        rel_map[rel_no_ext] = n["relative_path"]
+        stem_map.setdefault(stem_lower, []).append(n["relative_path"])
+
+    resolved = set()
+    raw_links = re.findall(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]", content)
+    for lk in raw_links:
+        lk_norm = lk.strip().replace("\\", "/").rstrip("/")
+        if not lk_norm:
+            continue
+        ext = os.path.splitext(lk_norm)[1].lower()
+        if ext in IGNORED_EXTENSIONS:
+            continue
+        lk_no_ext = os.path.splitext(lk_norm)[0].lower() if lk_norm.lower().endswith(".md") else lk_norm.lower()
+        if lk_no_ext.startswith("_agents/"):
+            continue
+        target = rel_map.get(lk_no_ext)
+        if not target:
+            cands = stem_map.get(os.path.basename(lk_no_ext).lower(), [])
+            if cands:
+                target = cands[0]
+        if target and target.lower() not in CARNET_META_EXCLUDE_LOWER and not target.lower().startswith("_agents/"):
+            resolved.add(target)
+    return resolved
+
+
+def select_resurfaced_ideas(active_notes, vault_dir, state_data, count, include_recent=False):
+    """
+    Selects up to `count` curated ideas/reflections/reading notes for contextual resurgence:
+    - Pool = active notes tagged `carnet-idees` OR explicitly linked from `Carnet d Idees Reflexions et Lectures.md`
+      (never polluted by legacy voicenotes `#idée` or university `#lecture` tags).
+    - Zero arbitrary cooling constant: excludes notes modified after `last_sync_timestamp`
+      from morning_sync_state.json (unless include_recent=True) so ideas captured today wait
+      until a subsequent Dream cycle.
+    - Pure LRU ordering: never-resurfaced first (oldest mtime first), then least recently resurfaced.
+    """
+    if count <= 0:
+        return []
+
+    cut_ts = 0.0 if include_recent else parse_timestamp(state_data.get("last_sync_timestamp"))
+    resurfaced_map = state_data.get("ideas_resurfaced", {})
+    if resurfaced_map is None:
+        resurfaced_map = {}
+    if not isinstance(resurfaced_map, dict):
+        raise ValueError("'ideas_resurfaced' in state file must be a dict mapping relative_path -> ISO timestamp")
+
+    carnet_linked = extract_carnet_linked_paths(vault_dir, active_notes)
+
+    eligible = []
+    for n in active_notes:
+        rel_lower = n["relative_path"].lower()
+        if rel_lower in CARNET_META_EXCLUDE_LOWER:
+            continue
+        if rel_lower.startswith(("voicenotes/", "readwise/")):
+            continue
+        in_pool = bool(CARNET_CANONICAL_TAGS.intersection(set(n.get("tags") or []))) or (n["relative_path"] in carnet_linked)
+        if not in_pool:
+            continue
+        if cut_ts > 0.0 and float(n.get("mtime", 0.0)) > cut_ts:
+            continue
+        last_resurfaced_iso = resurfaced_map.get(n["relative_path"])
+        last_resurfaced_ts = parse_timestamp(last_resurfaced_iso) if last_resurfaced_iso else 0.0
+        entry = dict(n)
+        entry["last_resurfaced"] = last_resurfaced_iso
+        entry["_sort_key"] = (0 if last_resurfaced_ts == 0.0 else 1, last_resurfaced_ts, float(n.get("mtime", 0.0)))
+        eligible.append(entry)
+
+    eligible.sort(key=lambda x: x["_sort_key"])
+    selected = eligible[:count]
+    for item in selected:
+        item.pop("_sort_key", None)
+    return selected
 
 
 def scan_active_notes_with_graph(vault_dir, exclude_dirs, max_chars=DEFAULT_MAX_CHARS):
@@ -377,12 +496,13 @@ def scan_active_notes_with_graph(vault_dir, exclude_dirs, max_chars=DEFAULT_MAX_
                 outgoing[src_path].add(tgt_path)
                 incoming[tgt_path].add(src_path)
 
-    # Calcul des degrés
+    # Calcul des degrés et conservation des voisins pour la résurgence contextualisée
     for note in active_notes:
         p = note["relative_path"]
         note["in_degree"] = len(incoming[p])
         note["out_degree"] = len(outgoing[p])
         note["degree"] = note["in_degree"] + note["out_degree"]
+        note["linked_notes"] = sorted(incoming[p] | outgoing[p])
         del note["raw_links"]
         del note["stem"]
         del note["stem_lower"]
@@ -453,18 +573,27 @@ def main():
     parser.add_argument("--json", action="store_true", dest="output_json", help="Output results in structured JSON format")
     parser.add_argument("--least-connected", type=int, default=0, help="Return top N least connected notes in the vault (by total wikilink degree in+out)")
     parser.add_argument("--random-notes", type=int, default=0, help="Return M randomly sampled active notes from the vault")
-    parser.add_argument("--update-state", action="store_true", help="Update archaeology_visited in morning_sync_state.json")
+    parser.add_argument("--resurface-ideas", type=int, default=0, help="Return K curated ideas/reflections/reading notes (tag carnet-idees or linked in Carnet) ordered strictly by LRU for contextual resurgence")
+    parser.add_argument("--include-recent", action="store_true", help="Allow --resurface-ideas to include notes modified after last_sync_timestamp")
+    parser.add_argument("--update-state", action="store_true", help="Update archaeology_visited and ideas_resurfaced in morning_sync_state.json")
 
     args = parser.parse_args()
 
-    # Graph exploration / archaeology mode
-    if args.least_connected > 0 or args.random_notes > 0:
+    # Graph exploration / archaeology / idea resurgence mode
+    if args.least_connected > 0 or args.random_notes > 0 or args.resurface_ideas > 0:
         active_notes = scan_active_notes_with_graph(args.vault_dir, EXCLUDE_DIRS, max_chars=args.max_chars)
         selected_least = []
         selected_random = []
+        selected_ideas = []
+        state_data = None
+        state_dirty = False
+
+        if args.least_connected > 0 or args.resurface_ideas > 0:
+            state_data, visited_list = get_archaeology_state(args.state_file)
+        else:
+            visited_list = []
 
         if args.least_connected > 0:
-            state_data, visited_list = get_archaeology_state(args.state_file)
             visited_set = set(visited_list)
             all_sorted = sorted(active_notes, key=lambda x: (x["degree"], x["mtime"]))
             unvisited = [n for n in all_sorted if n["relative_path"] not in visited_set]
@@ -476,8 +605,8 @@ def main():
             for n in selected_least:
                 populate_note_snippet(n, max_chars=args.max_chars)
             if args.update_state:
-                new_visited = visited_list + [n["relative_path"] for n in selected_least]
-                save_archaeology_state(args.state_file, state_data, new_visited)
+                state_data["archaeology_visited"] = visited_list + [n["relative_path"] for n in selected_least]
+                state_dirty = True
 
         if args.random_notes > 0:
             k = min(args.random_notes, len(active_notes))
@@ -485,12 +614,37 @@ def main():
             for n in selected_random:
                 populate_note_snippet(n, max_chars=args.max_chars)
 
+        if args.resurface_ideas > 0:
+            selected_ideas = select_resurfaced_ideas(
+                active_notes,
+                args.vault_dir,
+                state_data,
+                args.resurface_ideas,
+                include_recent=args.include_recent,
+            )
+            for n in selected_ideas:
+                populate_note_snippet(n, max_chars=args.max_chars)
+            if args.update_state and selected_ideas:
+                now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+                resurfaced_map = state_data.get("ideas_resurfaced")
+                if not isinstance(resurfaced_map, dict):
+                    resurfaced_map = {}
+                for n in selected_ideas:
+                    resurfaced_map[n["relative_path"]] = now_iso
+                state_data["ideas_resurfaced"] = resurfaced_map
+                state_dirty = True
+
+        if args.update_state and state_dirty and state_data is not None:
+            save_sync_state_atomic(args.state_file, state_data)
+
         if args.output_json:
             out = {}
             if args.least_connected > 0:
                 out["least_connected"] = selected_least
             if args.random_notes > 0:
                 out["random_notes"] = selected_random
+            if args.resurface_ideas > 0:
+                out["resurfaced_ideas"] = selected_ideas
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
             if args.least_connected > 0:
@@ -526,6 +680,20 @@ def main():
                         badges.append(f"Todos: {note['todos_count']} pending")
                     if badges:
                         print(f"    Info: {' | '.join(badges)}")
+                    if note.get("snippet"):
+                        indented = "\n".join("    " + l for l in note["snippet"].splitlines())
+                        print(f"    --- Snippet ---")
+                        print(indented)
+                        print(f"    ----------------")
+                    print()
+
+            if args.resurface_ideas > 0:
+                print(f"=== Resurfaced Ideas / Reflections / Reading Notes ({len(selected_ideas)}) ===")
+                for idx, note in enumerate(selected_ideas, 1):
+                    last_r = note.get("last_resurfaced") or "jamais"
+                    print(f"[{idx}] {note['relative_path']} (Last resurfaced: {last_r} | Degree: {note.get('degree', 0)} | Modified: {note['mtime_iso']})")
+                    if note.get("linked_notes"):
+                        print(f"    Linked: {', '.join(note['linked_notes'][:10])}")
                     if note.get("snippet"):
                         indented = "\n".join("    " + l for l in note["snippet"].splitlines())
                         print(f"    --- Snippet ---")
