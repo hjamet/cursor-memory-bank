@@ -705,7 +705,7 @@ def main() -> int:
         except Exception:
             pass
     raw_bytes = sys.stdin.buffer.read()
-    raw_stdin = raw_bytes.decode("utf-8", errors="replace")
+    raw_stdin = raw_bytes.decode("utf-8-sig", errors="replace")
     if not raw_stdin.strip():
         print(json.dumps({"decision": "allow"}))
         return 0

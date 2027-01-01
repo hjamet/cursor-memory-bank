@@ -1257,6 +1257,64 @@ def compute_temporal_recency_malus(recent_work_dates, pre_score, rf, weight, now
     return round(malus, 3), round(k_sum, 4), valid_dates
 
 
+TAG_PARSER_VERSION = 2
+
+
+def extract_inline_tags(body_lines: List[str], allow_archive_tags: bool = True) -> set:
+    """
+    Extrait uniquement de vrais tags Obsidian inline autonomes hors frontmatter :
+    - ignore les blocs de code clôturés (``` / ~~~), citations (> ...), commentaires HTML,
+      extraits de code inline (`...`), liens Markdown et URLs ;
+    - exige des séparateurs stricts début de ligne / espace avant `#` et fin de ligne / espace
+      après le tag, évitant toute capture parasite sur `(#done)`, `` `#done` `` ou ancres `#section` ;
+    - ignore les tags d'archivage inline (`done`, `projet-fini`, `archive`, `archived`) lorsqu'un
+      frontmatter YAML déclare déjà les métadonnées de la note (évite qu'une mention en prose
+      ne masque un projet actif).
+    """
+    inline_tags = set()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    filtered_lines = []
+
+    for line in body_lines:
+        stripped = line.lstrip()
+        fence_match = re.match(r'^(`{3,}|~{3,})', stripped)
+        if fence_match:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and stripped[len(marker):].strip() == "":
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            continue
+        if in_fence or stripped.startswith(">"):
+            continue
+        filtered_lines.append(line)
+
+    cleaned = "\n".join(filtered_lines)
+    if "#" not in cleaned:
+        return inline_tags
+
+    cleaned = re.sub(r'<!--[\s\S]*?-->', ' ', cleaned)
+    cleaned = re.sub(r'`[^`\n]*`', ' ', cleaned)
+    cleaned = re.sub(r'\[[^\]]*\]\([^)\n]*\)', ' ', cleaned)
+    cleaned = re.sub(r'https?://\S+', ' ', cleaned)
+
+    for tag in re.findall(r'(?:^|[ \t])#([a-zA-Z][a-zA-Z0-9_\-\/]*)(?=$|[ \t])', cleaned, flags=re.MULTILINE):
+        t_low = tag.lower()
+        if not allow_archive_tags and any(
+            t_low == at or t_low.startswith(at + "/") for at in DEFAULT_ARCHIVE_TAGS
+        ):
+            continue
+        inline_tags.add(t_low)
+
+    return inline_tags
+
+
 def parse_markdown_file(file_path, content=None, parse_checkboxes=True):
     """
     Parses a markdown file in a single fast pass for frontmatter, tags, checkboxes, and content.
@@ -1275,10 +1333,12 @@ def parse_markdown_file(file_path, content=None, parse_checkboxes=True):
 
     lines = content.splitlines()
     body_lines = lines
+    has_frontmatter = False
 
     if content.startswith("---"):
         parts = content.split("---", 2)
         if len(parts) >= 3:
+            has_frontmatter = True
             fm_raw = parts[1]
             body_lines = parts[2].splitlines()
             current_list_key = None
@@ -1326,11 +1386,11 @@ def parse_markdown_file(file_path, content=None, parse_checkboxes=True):
                 elif not stripped.startswith("-"):
                     current_list_key = None
 
-    # Inline tags `#tag`
-    if "#" in content:
-        inline_tags = re.findall(r'(?:^|[^\w#])#([a-zA-Z0-9_\-\/]+)', content)
-        for tag in inline_tags:
-            tags.add(tag.lower())
+    # Inline tags `#tag` strictement hors frontmatter, code, citations et parenthèses
+    has_fm_tags_or_active = has_frontmatter and (
+        bool(tags) or "tags" in frontmatter or "tag" in frontmatter or str(frontmatter.get("status", "")).strip().lower() == "active"
+    )
+    tags.update(extract_inline_tags(body_lines, allow_archive_tags=not has_fm_tags_or_active))
 
     # Checkboxes `[ ]` and `[x]`
     if parse_checkboxes and "[" in content and "]" in content:
@@ -1469,7 +1529,13 @@ def sync_vault_cache(vault_dir=VAULT_DIR, cache_path=CACHE_PATH, fast_mode=False
                     continue
 
                 cached = cache.get(rel_p)
-                if not cached or cached.get("mtime") != mt or "milestone" not in cached or "status" not in cached:
+                if (
+                    not cached
+                    or cached.get("mtime") != mt
+                    or cached.get("tag_parser_v") != TAG_PARSER_VERSION
+                    or "milestone" not in cached
+                    or "status" not in cached
+                ):
                     fm, tags, _, _ = parse_markdown_file(abs_p, parse_checkboxes=False)
                     type_val = str(fm.get("type", "")).lower()
                     if type_val in ("autonomous-tldr", "autonomous-log"):
@@ -1480,6 +1546,7 @@ def sync_vault_cache(vault_dir=VAULT_DIR, cache_path=CACHE_PATH, fast_mode=False
                     status_val = str(fm.get("status", "")).strip().lower()
                     cache[rel_p] = {
                         "mtime": mt,
+                        "tag_parser_v": TAG_PARSER_VERSION,
                         "tags": list(tags),
                         "deadline": deadline,
                         "milestone": str(milestone),

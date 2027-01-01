@@ -91,6 +91,7 @@ class ConversationStats:
     tool_errors: int
     cron_post_artefact: int
     budget_exceeded: bool
+    error_signatures: List[str]
 
 
 def clean_str(val: Any) -> str:
@@ -113,6 +114,7 @@ def normalize_model(model_raw: str) -> str:
         or "argon" in m
         or "carbon" in m
         or "neon" in m
+        or "helium" in m
         or "hydrogen" in m
         or "sonnet" in m
         or "opus" in m
@@ -122,6 +124,40 @@ def normalize_model(model_raw: str) -> str:
     ):
         return "inherit"
     return "unknown"
+
+
+def infer_model_from_lines(lines: List[Dict[str, Any]]) -> str:
+    """Déduit le modèle normalisé à partir des entrées PLANNER_RESPONSE d'un transcript."""
+    for line in lines[:24]:
+        if line.get("type") == "PLANNER_RESPONSE" and line.get("model"):
+            m = normalize_model(str(line.get("model")))
+            if m != "unknown":
+                return m
+    return "unknown"
+
+
+def summarize_error_signature(line: Dict[str, Any]) -> str:
+    """Extrait une signature compacte et groupable d'une erreur d'outil (status == 'ERROR')."""
+    tool = clean_str(line.get("tool_name") or line.get("type") or "TOOL")
+    raw = str(line.get("content") or "").strip()
+    if not raw:
+        return f"{tool}: (sans message)"
+    msg = ""
+    for part in raw.splitlines():
+        s = part.strip()
+        if not s or s.startswith(("Created At:", "Completed At:", "### Error")):
+            continue
+        if s.startswith("Encountered error in step execution:"):
+            s = s.split(":", 1)[1].strip()
+        if not s or s.startswith("### Error"):
+            continue
+        msg = s
+        break
+    if not msg:
+        msg = raw.splitlines()[0].strip()
+    msg = re.sub(r'[A-Za-z]:\\Users\\[^\\/\s]+', '<USER_HOME>', msg)
+    msg = re.sub(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', '<UUID>', msg)
+    return f"{tool}: {msg[:110]}"
 
 
 def normalize_category(type_name_raw: str, default: str = "unknown") -> str:
@@ -215,14 +251,18 @@ def parse_subagent_registry(
                     if isinstance(raw_subs, list):
                         for s in raw_subs:
                             if isinstance(s, dict):
+                                t_cat = normalize_category(clean_str(s.get("TypeName")))
+                                raw_mod = clean_str(s.get("Model"))
+                                mod = normalize_model(raw_mod) if raw_mod else ("flash" if t_cat == "browser" else "inherit")
                                 line_sub_specs.append((
-                                    normalize_category(clean_str(s.get("TypeName"))),
-                                    normalize_model(clean_str(s.get("Model"))),
+                                    t_cat,
+                                    mod,
                                     clean_str(s.get("Role")),
                                 ))
                 else:
                     t_name = normalize_category(clean_str(args.get("TypeName")))
-                    mod = normalize_model(clean_str(args.get("Model")))
+                    raw_mod = clean_str(args.get("Model"))
+                    mod = normalize_model(raw_mod) if raw_mod else ("flash" if t_name == "browser" else "inherit")
                     rol = clean_str(args.get("Role"))
                     line_sub_specs.append((t_name, mod, rol))
 
@@ -260,12 +300,7 @@ def detect_fallback_category(conv_dir: Path, lines: List[Dict[str, Any]]) -> Tup
     lorsque l'invocation parente est antérieure à la fenêtre de scan.
     """
     # Déduire le modèle réel à partir du premier PLANNER_RESPONSE si présent
-    inferred_model = "unknown"
-    for line in lines[:12]:
-        if line.get("type") == "PLANNER_RESPONSE" and line.get("model"):
-            inferred_model = normalize_model(str(line.get("model")))
-            if inferred_model != "unknown":
-                break
+    inferred_model = infer_model_from_lines(lines)
 
     # 1. Conversation racine directe (USER / USER_EXPLICIT / USER_INPUT dès le départ)
     # PRIORITAIRE : évite qu'une conversation ROOT lisant une note mentionnant un ancien sous-agent
@@ -343,6 +378,10 @@ def analyze_conversation(
         info = registry[conv_id]
         category = info.type_name
         model = info.model
+        if model == "unknown":
+            model = infer_model_from_lines(lines)
+        if model == "unknown" and category in ("ROOT", "self", "swarm-worker", "superviseur-projet"):
+            model = "inherit"
         role = info.role
         parent_id = info.parent_id
     else:
@@ -357,6 +396,7 @@ def analyze_conversation(
     tool_errors = 0
     cron_post_artefact = 0
     seen_artefact = False
+    error_signatures: List[str] = []
 
     for line in lines:
         if since_dt is not None:
@@ -380,6 +420,7 @@ def analyze_conversation(
 
         if status == "ERROR":
             tool_errors += 1
+            error_signatures.append(summarize_error_signature(line))
 
         content = str(line.get("content", ""))
         tool_calls = line.get("tool_calls", [])
@@ -437,6 +478,7 @@ def analyze_conversation(
         tool_errors=tool_errors,
         cron_post_artefact=cron_post_artefact,
         budget_exceeded=budget_exceeded,
+        error_signatures=error_signatures,
     )
 
 
@@ -596,6 +638,11 @@ def main() -> None:
     root_long_sessions = sum(1 for c in active_conversations if c.category == "ROOT" and c.budget_exceeded)
     total_tool_errors = sum(c.tool_errors for c in active_conversations)
     total_cron_post_artefact = sum(c.cron_post_artefact for c in active_conversations)
+    error_sig_counts: Dict[str, int] = defaultdict(int)
+    for c in active_conversations:
+        for sig in c.error_signatures:
+            error_sig_counts[sig] += 1
+    top_error_patterns = sorted(error_sig_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
 
     # Top conversations par coût réel en quota (quota_weekly_pct)
     sorted_convs = sorted(active_conversations, key=lambda x: x.quota_weekly_pct, reverse=True)
@@ -667,6 +714,7 @@ def main() -> None:
                 "root_long_sessions_gt_80_turns": root_long_sessions,
                 "tool_errors_total": total_tool_errors,
                 "cron_post_artefact_total": total_cron_post_artefact,
+                "top_error_patterns": [{"signature": sig, "count": cnt} for sig, cnt in top_error_patterns],
             },
             "top_conversations": [
                 {
@@ -772,6 +820,10 @@ def main() -> None:
     print(f"  • Sessions ROOT > 80 tours LLM (recommandation /handover ou /compact)      : {root_long_sessions}")
     print(f"  • Erreurs d'outils (status == 'ERROR')                                     : {total_tool_errors}")
     print(f"  • Réveils cron 'Auto-check' post-ARTEFACT (oubli de manage_task kill)     : {total_cron_post_artefact}")
+    if top_error_patterns:
+        print("  • Motifs d'erreurs d'outils récurrents (top) :")
+        for sig, cnt in top_error_patterns[:5]:
+            print(f"      - {cnt}x {sig}")
     print()
 
     # Top conversations

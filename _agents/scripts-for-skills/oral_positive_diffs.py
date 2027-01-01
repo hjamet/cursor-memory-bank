@@ -661,7 +661,10 @@ def _pre_capture_path(vault_root: Path, rel_path: str) -> Path:
 
 
 def detect_active_source(vault_root: Path) -> str:
-    jobs_path = vault_root / ACTIVE_JOBS_REL
+    import socket
+    host_slug = re.sub(r"[^a-z0-9_-]+", "_", (socket.gethostname() or "host").strip().lower()).strip("_") or "host"
+    host_jobs_path = vault_root / f"_agents/slideflow_active_jobs.{host_slug}.json"
+    jobs_path = host_jobs_path if host_jobs_path.is_file() else (vault_root / ACTIVE_JOBS_REL)
     if not jobs_path.is_file():
         return "autonomous"
     try:
